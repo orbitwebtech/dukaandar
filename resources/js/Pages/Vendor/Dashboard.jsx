@@ -1,4 +1,5 @@
 import { Head, Link } from '@inertiajs/react';
+import SkuTag from '@/Components/SkuTag';
 import VendorLayout from '@/Layouts/VendorLayout';
 import { useStorePath } from '@/lib/storePath';
 import { waLink } from '@/lib/whatsapp';
@@ -46,50 +47,79 @@ const customerTypeBadgeColor = {
     vip: 'warning',
 };
 
-export default function Dashboard({ stats = {}, recentOrders = [], lowStockProducts = [], topCustomers = [], upcomingCelebrations = [] }) {
+export default function Dashboard({ stats = {}, recentOrders = null, lowStockProducts = null, topCustomers = null, upcomingCelebrations = null }) {
     const url = useStorePath();
+    // F1: the server sends only what this member may see - a stat key is missing, a list is null otherwise
+    const has = (key) => stats != null && Object.prototype.hasOwnProperty.call(stats, key);
+    const statKeys = ['totalRevenue', 'totalOrders', 'totalCustomers', 'pendingPayments', 'avgOrderValue'].filter(has);
+    const showOrders = recentOrders != null;
+    const showCustomers = topCustomers != null && upcomingCelebrations != null;
+    const showLowStock = lowStockProducts != null;
+    const nothing = statKeys.length === 0 && !showOrders && !showCustomers && !showLowStock;
     return (
         <VendorLayout title="Dashboard">
             <Head title="Dashboard" />
 
             {/* Stats Grid */}
+            {statKeys.length > 0 && (
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-5 mb-6">
+                {has('totalRevenue') && (
                 <StatCard
                     title="Total Revenue"
                     value={formatCurrency(stats.totalRevenue)}
                     icon={IndianRupee}
                     color="success"
                 />
+                )}
+                {has('totalOrders') && (
                 <StatCard
                     title="Total Orders"
                     value={Number(stats.totalOrders || 0).toLocaleString('en-IN')}
                     icon={ShoppingCart}
                     color="primary"
                 />
+                )}
+                {has('totalCustomers') && (
                 <StatCard
                     title="Total Customers"
                     value={Number(stats.totalCustomers || 0).toLocaleString('en-IN')}
                     icon={Users}
                     color="blue"
                 />
+                )}
+                {has('pendingPayments') && (
                 <StatCard
                     title="Pending Payments"
                     value={formatCurrency(stats.pendingPayments)}
                     icon={Clock}
                     color="warning"
                 />
+                )}
+                {has('avgOrderValue') && (
                 <StatCard
                     title="Avg Order Value"
                     value={formatCurrency(stats.avgOrderValue)}
                     icon={TrendingUp}
                     color="primary"
                 />
+                )}
             </div>
+            )}
+
+            {nothing && (
+                <Card>
+                    <p className="py-6 text-center text-sm text-gray-500" data-dashboard-empty>
+                        No dashboard information is available for your current permissions.
+                    </p>
+                </Card>
+            )}
 
             {/* Main content grid */}
+            {(showOrders || showCustomers || showLowStock) && (
             <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
 
                 {/* Recent Orders — takes 2 columns on xl */}
+                {showOrders && (
                 <div className="xl:col-span-2">
                     <Card padding={false}>
                         <div className="p-6 pb-0">
@@ -200,11 +230,13 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                         )}
                     </Card>
                 </div>
+                )}
 
-                {/* Right column */}
-                <div className="flex flex-col gap-6">
+                {/* Right column (the full width when there is no Recent Orders card) */}
+                <div className={showOrders ? 'flex flex-col gap-6' : 'grid grid-cols-1 gap-6 lg:grid-cols-2 xl:col-span-3 xl:grid-cols-3'}>
 
                     {/* Upcoming Celebrations */}
+                    {showCustomers && (
                     <Card>
                         <CardHeader
                             title="Upcoming Celebrations"
@@ -280,8 +312,10 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                             </ul>
                         )}
                     </Card>
+                    )}
 
                     {/* Low Stock Alerts */}
+                    {showLowStock && (
                     <Card>
                         <CardHeader
                             title="Low Stock Alerts"
@@ -304,8 +338,9 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                         ) : (
                             <ul className="space-y-3">
                                 {lowStockProducts.map((product) => (
+                                    // one row per simple product or per low variant (several variants can share a product id)
                                     <li
-                                        key={product.id}
+                                        key={`${product.id}-${product.variant_id ?? 'product'}`}
                                         className="flex items-center justify-between gap-2"
                                     >
                                         <div className="flex items-center gap-2.5 min-w-0">
@@ -314,6 +349,10 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                                             </div>
                                             <span className="text-sm font-medium text-gray-800 truncate">
                                                 {product.name}
+                                                {product.variant_label && (
+                                                    <span className="font-normal text-gray-500"> · {product.variant_label}</span>
+                                                )}
+                                                <SkuTag sku={product.sku} />
                                             </span>
                                         </div>
                                         <span className="flex-shrink-0 inline-flex items-center rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-600 ring-1 ring-inset ring-red-200">
@@ -324,8 +363,10 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                             </ul>
                         )}
                     </Card>
+                    )}
 
                     {/* Top Customers */}
+                    {showCustomers && (
                     <Card>
                         <CardHeader
                             title="Top Customers"
@@ -380,8 +421,10 @@ export default function Dashboard({ stats = {}, recentOrders = [], lowStockProdu
                             </ul>
                         )}
                     </Card>
+                    )}
                 </div>
             </div>
+            )}
         </VendorLayout>
     );
 }

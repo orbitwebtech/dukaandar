@@ -1,11 +1,18 @@
-import { useMemo } from 'react';
-import { Head, Link, router } from '@inertiajs/react';
-import { Edit2, ArrowLeft, Minus, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import { Edit2, ArrowLeft, ArrowUpDown, Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import VendorLayout from '@/Layouts/VendorLayout';
-import { useStorePath } from '@/lib/storePath';
+import { useStorePath, useCan } from '@/lib/storePath';
 import Card, { CardHeader } from '@/Components/Card';
 import Badge from '@/Components/Badge';
 import Button from '@/Components/Button';
+import StockAdjustModal from '@/Components/Products/StockAdjustModal';
+import StockHistory from '@/Components/Products/StockHistory';
+import PurchaseHistory from '@/Components/Products/PurchaseHistory';
+import OrderHistory from '@/Components/Products/OrderHistory';
+import PermanentDeleteDialog from '@/Components/Products/PermanentDeleteDialog';
+import ProductGallery from '@/Components/Products/ProductGallery';
+import { restoreConfirmText } from '@/lib/productArchive';
 
 function StockBar({ qty, threshold = 5 }) {
     if (qty <= 0) {
@@ -32,27 +39,6 @@ function StockBar({ qty, threshold = 5 }) {
     );
 }
 
-function AdjustStockButton({ productId, variantId, delta }) {
-    const url = useStorePath();
-    function adjust() {
-        router.post(url(`/products/${productId}/adjust-stock`), {
-            variant_id: variantId,
-            adjustment: delta,
-        });
-    }
-
-    return (
-        <button
-            type="button"
-            onClick={adjust}
-            className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-300 text-gray-600 hover:bg-gray-50 hover:border-gray-400 transition"
-            title={delta > 0 ? 'Increase stock' : 'Decrease stock'}
-        >
-            {delta > 0 ? <Plus className="h-3.5 w-3.5" /> : <Minus className="h-3.5 w-3.5" />}
-        </button>
-    );
-}
-
 function formatDate(dateString) {
     if (!dateString) return '—';
     return new Date(dateString).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -75,37 +61,22 @@ function formatAttributes(attributes) {
         .join(', ');
 }
 
-// An order can contain several variants of the same product, which arrive here as
-// separate order items. Roll them up so each order appears once.
-function groupItemsByOrder(items = []) {
-    const orders = new Map();
-
-    for (const item of items) {
-        const key = item.order_id ?? `item-${item.id}`;
-        if (!orders.has(key)) {
-            orders.set(key, {
-                key,
-                order: item.order,
-                qty: 0,
-                total: 0,
-                variants: [],
-            });
-        }
-        const row = orders.get(key);
-        row.qty += Number(item.qty ?? 0);
-        row.total += Number(item.line_total ?? (item.unit_price ?? 0) * (item.qty ?? 0));
-        if (item.variant) {
-            row.variants.push(formatAttributes(item.variant.attributes));
-        }
-    }
-
-    return [...orders.values()];
-}
-
-export default function Show({ product }) {
+export default function Show({ product, archived, movements, adjustmentReasons, purchaseHistory = null, orderHistory = null, gallery = [] }) {
     const url = useStorePath();
+    const can = useCan();
+    const { errors = {} } = usePage().props;
     const isVariable = product.type === 'variable';
-    const orderRows = useMemo(() => groupItemsByOrder(product.order_items), [product.order_items]);
+    // P3: an archived product's page is read-only - no Edit / Adjust; Restore and Delete permanently need products.delete
+    const isArchived = archived ?? !!product.deleted_at;
+    // Adjust Stock (P2): only for users who may update products, never on an archived product
+    const canAdjust = can('products.update') && !isArchived;
+    const [adjustTarget, setAdjustTarget] = useState(null); // { variant: {id, label} | null, currentStock }
+    const [deleteTarget, setDeleteTarget] = useState(null);
+
+    function restore() {
+        if (!window.confirm(restoreConfirmText(product))) return;
+        router.post(url(`/products/${product.id}/restore`), {}, { preserveScroll: true });
+    }
 
     return (
         <VendorLayout title={product.name}>
@@ -114,20 +85,55 @@ export default function Show({ product }) {
             {/* Top actions */}
             <div className="mb-6 flex items-center justify-between">
                 <Link
-                    href={url('/products')}
+                    href={url(isArchived ? '/products?status=archived' : '/products')}
                     className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 transition"
                 >
                     <ArrowLeft className="h-4 w-4" />
-                    Back to Products
+                    {isArchived ? 'Back to Archived Products' : 'Back to Products'}
                 </Link>
 
-                <Button href={url(`/products/${product.id}/edit`)} size="sm" variant="outline">
-                    <Edit2 className="h-4 w-4" />
-                    Edit Product
-                </Button>
+                {!isArchived && (
+                    <Button href={url(`/products/${product.id}/edit`)} size="sm" variant="outline">
+                        <Edit2 className="h-4 w-4" />
+                        Edit Product
+                    </Button>
+                )}
             </div>
 
+            {isArchived && (
+                <div className="mb-6 max-w-4xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3" data-archived-banner>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 gap-2.5">
+                            <Archive className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-600" />
+                            <div className="text-sm">
+                                <p className="font-semibold text-amber-900">Archived on {formatDate(product.deleted_at)}</p>
+                                <p className="text-amber-800">
+                                    Hidden from product lists, pickers and stock reports. Its stock, variants, stock history and
+                                    past orders and purchases are kept.
+                                </p>
+                            </div>
+                        </div>
+                        {can('products.delete') && (
+                            <div className="flex flex-shrink-0 gap-2">
+                                <Button type="button" size="sm" variant="outline" onClick={restore} data-restore-button>
+                                    <ArchiveRestore className="h-4 w-4" />
+                                    Restore
+                                </Button>
+                                <Button type="button" size="sm" variant="danger" onClick={() => setDeleteTarget(product)} data-permanent-delete-button>
+                                    <Trash2 className="h-4 w-4" />
+                                    Delete permanently
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                    {errors.restore && <p className="mt-2 text-sm text-red-700" data-restore-error>{errors.restore}</p>}
+                </div>
+            )}
+
             <div className="space-y-6 max-w-4xl">
+                {/* Images (P5): the gallery at the top, for active and archived products */}
+                <ProductGallery images={gallery} />
+
                 {/* Info card */}
                 <Card>
                     <CardHeader title="Product Information" />
@@ -200,16 +206,19 @@ export default function Show({ product }) {
                                 </p>
                             </div>
 
-                            <div>
-                                <p className="text-xs font-medium text-gray-400 uppercase tracking-wider">
-                                    Cost Price
-                                </p>
-                                <p className="mt-1 text-sm font-semibold text-gray-700">
-                                    {product.cost_price
-                                        ? `₹${Number(product.cost_price).toLocaleString('en-IN')}`
-                                        : '—'}
-                                </p>
-                            </div>
+                            {/* M9: the cost price is only sent to users who may read purchases */}
+                            {can('purchases.read') && (
+                                <div>
+                                    <p className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+                                        Cost Price
+                                    </p>
+                                    <p className="mt-1 text-sm font-semibold text-gray-700">
+                                        {product.cost_price
+                                            ? `₹${Number(product.cost_price).toLocaleString('en-IN')}`
+                                            : '—'}
+                                    </p>
+                                </div>
+                            )}
 
                             <div>
                                 <p className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-1">
@@ -223,6 +232,18 @@ export default function Show({ product }) {
                                     <p className="mt-1 text-xs text-gray-400">
                                         Low stock alert at {product.low_stock_threshold} units
                                     </p>
+                                )}
+                                {canAdjust && (
+                                    <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        className="mt-2"
+                                        onClick={() => setAdjustTarget({ variant: null, currentStock: product.stock_qty ?? 0 })}
+                                    >
+                                        <ArrowUpDown className="h-3.5 w-3.5" />
+                                        Adjust Stock
+                                    </Button>
                                 )}
                             </div>
                         </div>
@@ -251,9 +272,11 @@ export default function Show({ product }) {
                                         <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
                                             Stock
                                         </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Adjust
-                                        </th>
+                                        {canAdjust && (
+                                            <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                                                Adjust
+                                            </th>
+                                        )}
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100 bg-white">
@@ -278,23 +301,23 @@ export default function Show({ product }) {
                                             <td className="px-5 py-3">
                                                 <StockBar qty={variant.stock_qty ?? 0} threshold={5} />
                                             </td>
-                                            <td className="px-5 py-3">
-                                                <div className="flex items-center gap-1.5">
-                                                    <AdjustStockButton
-                                                        productId={product.id}
-                                                        variantId={variant.id}
-                                                        delta={-1}
-                                                    />
-                                                    <span className="w-8 text-center text-sm font-medium text-gray-700">
-                                                        {variant.stock_qty ?? 0}
-                                                    </span>
-                                                    <AdjustStockButton
-                                                        productId={product.id}
-                                                        variantId={variant.id}
-                                                        delta={1}
-                                                    />
-                                                </div>
-                                            </td>
+                                            {canAdjust && (
+                                                <td className="px-5 py-3">
+                                                    <Button
+                                                        type="button"
+                                                        size="xs"
+                                                        variant="outline"
+                                                        data-adjust-variant={variant.id}
+                                                        onClick={() => setAdjustTarget({
+                                                            variant: { id: variant.id, label: formatAttributes(variant.attributes) },
+                                                            currentStock: variant.stock_qty ?? 0,
+                                                        })}
+                                                    >
+                                                        <ArrowUpDown className="h-3.5 w-3.5" />
+                                                        Adjust
+                                                    </Button>
+                                                </td>
+                                            )}
                                         </tr>
                                     ))}
                                 </tbody>
@@ -303,83 +326,25 @@ export default function Show({ product }) {
                     </Card>
                 )}
 
-                {/* Order history */}
-                <Card padding={false}>
-                    <div className="p-6 pb-0">
-                        <CardHeader title="Order History" />
-                    </div>
+                {/* Purchase history (P4): only sent to users who may read purchases; renders nothing when null */}
+                <PurchaseHistory history={purchaseHistory} showVariant={isVariable} />
 
-                    {!product.order_items?.length ? (
-                        <div className="px-6 pb-6">
-                            <p className="text-sm text-gray-400 text-center py-6">
-                                This product has not appeared in any orders yet.
-                            </p>
-                        </div>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="min-w-full divide-y divide-gray-100">
-                                <thead className="bg-gray-50">
-                                    <tr>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Order #
-                                        </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Date
-                                        </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Customer
-                                        </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Variants
-                                        </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Qty
-                                        </th>
-                                        <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                            Total
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-100 bg-white">
-                                    {orderRows.map((row) => (
-                                        <tr key={row.key} className="hover:bg-gray-50/50">
-                                            <td className="px-5 py-3">
-                                                {row.order ? (
-                                                    <Link
-                                                        href={url(`/orders/${row.order.id}`)}
-                                                        className="text-sm font-medium text-primary-600 hover:text-primary-700"
-                                                    >
-                                                        #{row.order.order_number ?? row.order.id}
-                                                    </Link>
-                                                ) : (
-                                                    <span className="text-sm text-gray-400">—</span>
-                                                )}
-                                            </td>
-                                            <td className="px-5 py-3 text-sm text-gray-600">
-                                                {formatDate(row.order?.order_date)}
-                                            </td>
-                                            <td className="px-5 py-3 text-sm text-gray-700">
-                                                {row.order?.customer
-                                                    ? row.order.customer.name
-                                                    : '—'}
-                                            </td>
-                                            <td className="px-5 py-3 text-sm text-gray-500">
-                                                {row.variants.length ? row.variants.join(' · ') : '—'}
-                                            </td>
-                                            <td className="px-5 py-3 text-sm font-medium text-gray-900">
-                                                {row.qty || '—'}
-                                            </td>
-                                            <td className="px-5 py-3 text-sm font-semibold text-gray-900">
-                                                ₹{row.total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </Card>
+                {/* Order history (G4): only sent to users who may read orders; renders nothing when null */}
+                <OrderHistory history={orderHistory} />
+
+                {/* Stock history (P2); order links only with orders.read (G4) */}
+                <StockHistory movements={movements} showVariant={isVariable} canReadPurchases={can('purchases.read')} canReadOrders={can('orders.read')} />
             </div>
+
+            <PermanentDeleteDialog product={deleteTarget} onClose={() => setDeleteTarget(null)} />
+
+            <StockAdjustModal
+                target={adjustTarget}
+                onClose={() => setAdjustTarget(null)}
+                productId={product.id}
+                productName={product.name}
+                reasons={adjustmentReasons}
+            />
         </VendorLayout>
     );
 }

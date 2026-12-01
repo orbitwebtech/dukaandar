@@ -1,0 +1,1 @@
+import{t as e}from"./jsx-runtime-BhPMO2zw.js";var t=e();function n({sku:e,className:n=``}){return e?(0,t.jsxs)(`span`,{className:`ml-1 whitespace-nowrap font-mono text-[11px] font-normal text-gray-400 ${n}`,children:[`(SKU: `,e,`)`]}):null}export{n as t};

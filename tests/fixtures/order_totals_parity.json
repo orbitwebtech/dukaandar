@@ -1,0 +1,1438 @@
+{
+    "_about": [
+        "Orders N1 - shared by tests/Feature/OrderEditTotalsTest.php (PHP) and tests/js/orderTotals.test.mjs (JS).",
+        "PHP builds each case through the app (steps), checks the edit / create page sends exactly \"page\", and that saving \"form\" stores exactly \"expected\".",
+        "JS feeds \"page\" + \"form\" to resources/js/lib/orderTotals.js and expects the same \"expected\". Products are referenced by SKU.",
+        "round2: [value, PHP 8.4 round(value, 2)] - the JS round2() must give the same; the PHP test fails if PHP rounding changes.",
+        "Expected values come from the server (OrderController store / update, unchanged by N1). Never edit them to make a test pass.",
+        "H2 (2026-11-27): the server now charges GST on the amount after the order discount / coupon (shared across the lines by line total), an approved change of OrderController - so the tax_total and total of the 8 cases with an order discount or coupon were updated: computed independently from each case, and confirmed equal to what the server saves and to the form preview."
+    ],
+    "catalog": {
+        "SHIRT": {
+            "price": 99.5
+        },
+        "CAP": {
+            "price": 249.99
+        },
+        "KURTA": {
+            "price": 33.33
+        },
+        "DUPATTA": {
+            "price": 1249.99
+        },
+        "SOCKS": {
+            "price": 77.77
+        },
+        "SAREE": {
+            "variants": {
+                "SAREE-RED": 300.5,
+                "SAREE-BLUE": 455.55
+            }
+        }
+    },
+    "coupons": {
+        "PCT125": {
+            "type": "percent",
+            "value": 12.5
+        },
+        "FLAT50": {
+            "type": "flat",
+            "value": 50
+        }
+    },
+    "round2": [
+        [
+            1.005,
+            1.01
+        ],
+        [
+            2.675,
+            2.68
+        ],
+        [
+            0.285,
+            0.29
+        ],
+        [
+            4.975,
+            4.98
+        ],
+        [
+            16.735,
+            16.74
+        ],
+        [
+            22.885,
+            22.89
+        ],
+        [
+            38.885,
+            38.89
+        ],
+        [
+            104.475,
+            104.48
+        ],
+        [
+            1622.2849999999999,
+            1622.28
+        ],
+        [
+            52790.47499999999,
+            52790.47
+        ],
+        [
+            0.30000000000000004,
+            0.3
+        ],
+        [
+            -1.005,
+            -1.01
+        ],
+        [
+            -0.004,
+            0
+        ],
+        [
+            0,
+            0
+        ],
+        [
+            99.5,
+            99.5
+        ],
+        [
+            123456.785,
+            123456.79
+        ]
+    ],
+    "cases": [
+        {
+            "name": "N1 reproduction: saved exclusive at 18%, then the product went to 5% and the store to inclusive",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 18
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 5
+                    },
+                    "incl": true
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "5.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    18
+                ],
+                "subtotal": "99.50",
+                "tax_total": "17.91",
+                "discount_amount": "0.00",
+                "total": "117.41"
+            }
+        },
+        {
+            "name": "Saved at 18%, product now 5%: the saved line keeps 18%, a new line of the same product takes 5%",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 18
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 5
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "5.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    18,
+                    5
+                ],
+                "subtotal": "199.00",
+                "tax_total": "22.88",
+                "discount_amount": "0.00",
+                "total": "221.88"
+            }
+        },
+        {
+            "name": "Saved inclusive at 12%, then the store went exclusive and the product to 18%",
+            "steps": [
+                {
+                    "rates": {
+                        "CAP": 12
+                    },
+                    "incl": true,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "CAP",
+                                "qty": 1,
+                                "unit_price": "249.99",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "CAP": 18
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": true,
+                "items": [
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "12.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "18.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    12
+                ],
+                "subtotal": "249.99",
+                "tax_total": "26.78",
+                "discount_amount": "0.00",
+                "total": "249.99"
+            }
+        },
+        {
+            "name": "Several products with different saved rates, all rates changed since: lines reordered, a quantity changed, a product added",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 5,
+                        "CAP": 12,
+                        "SAREE": 18,
+                        "KURTA": 28
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 2,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            },
+                            {
+                                "sku": "CAP",
+                                "qty": 1,
+                                "unit_price": "249.99",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            },
+                            {
+                                "sku": "SAREE-RED",
+                                "qty": 1,
+                                "unit_price": "300.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 28,
+                        "CAP": 0,
+                        "SAREE": 5,
+                        "KURTA": 12
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "5.00"
+                    },
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "12.00"
+                    },
+                    {
+                        "sku": "SAREE-RED",
+                        "qty": 1,
+                        "unit_price": "300.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "12.00",
+                    "SAREE": "5.00",
+                    "SHIRT": "28.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SAREE-RED",
+                        "qty": 1,
+                        "unit_price": "300.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    },
+                    {
+                        "sku": "CAP",
+                        "qty": "3",
+                        "unit_price": "249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    },
+                    {
+                        "sku": "KURTA",
+                        "qty": 2,
+                        "unit_price": "33.33",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    18,
+                    5,
+                    12,
+                    12
+                ],
+                "subtotal": "1316.13",
+                "tax_total": "162.04",
+                "discount_amount": "0.00",
+                "total": "1478.17"
+            }
+        },
+        {
+            "name": "One product saved twice at 5% and 18%: removing the first line and making the second identical to it gives 5%",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 5
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 18
+                    },
+                    "edit": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": "0.00"
+                            },
+                            {
+                                "sku": "SHIRT",
+                                "qty": 2,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": "0.00",
+                        "shipping_cost": "0.00",
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 28
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "5.00"
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "28.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    5
+                ],
+                "subtotal": "99.50",
+                "tax_total": "4.98",
+                "discount_amount": "0.00",
+                "total": "104.48"
+            }
+        },
+        {
+            "name": "One product saved twice at 5% and 18%: removing the first line and changing the second's quantity gives the first unmatched saved rate (5%)",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 5
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 18
+                    },
+                    "edit": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 1,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": "0.00"
+                            },
+                            {
+                                "sku": "SHIRT",
+                                "qty": 2,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": "0.00",
+                        "shipping_cost": "0.00",
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 28
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "5.00"
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "28.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": "3",
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "0.00",
+                "shipping_cost": "0.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    5
+                ],
+                "subtotal": "298.50",
+                "tax_total": "14.93",
+                "discount_amount": "0.00",
+                "total": "313.43"
+            }
+        },
+        {
+            "name": "Exclusive order with line discounts, an order discount and shipping; rates changed, then the discount and shipping edited",
+            "steps": [
+                {
+                    "rates": {
+                        "KURTA": 18,
+                        "DUPATTA": 12
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "KURTA",
+                                "qty": 3,
+                                "unit_price": "33.33",
+                                "line_discount_type": "percent",
+                                "line_discount_value": "7"
+                            },
+                            {
+                                "sku": "DUPATTA",
+                                "qty": 1,
+                                "unit_price": "1249.99",
+                                "line_discount_type": "flat",
+                                "line_discount_value": "100"
+                            }
+                        ],
+                        "discount_type": "percent",
+                        "discount_value": "5.5",
+                        "shipping_cost": "49.99",
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "KURTA": 5,
+                        "DUPATTA": 28
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "KURTA",
+                        "qty": 3,
+                        "unit_price": "33.33",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "7.00",
+                        "tax_rate": "18.00"
+                    },
+                    {
+                        "sku": "DUPATTA",
+                        "qty": 1,
+                        "unit_price": "1249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "100.00",
+                        "tax_rate": "12.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "28.00",
+                    "KURTA": "5.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "KURTA",
+                        "qty": 3,
+                        "unit_price": "33.33",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "7.00"
+                    },
+                    {
+                        "sku": "DUPATTA",
+                        "qty": 1,
+                        "unit_price": "1249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "100.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "15.5",
+                "shipping_cost": "60.01",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    18,
+                    12
+                ],
+                "subtotal": "1242.98",
+                "tax_total": "152.81",
+                "discount_amount": "15.50",
+                "total": "1440.30"
+            }
+        },
+        {
+            "name": "Inclusive order with line discounts, an order discount and shipping; the store went exclusive and rates changed",
+            "steps": [
+                {
+                    "rates": {
+                        "SOCKS": 12,
+                        "SAREE": 5
+                    },
+                    "incl": true,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SOCKS",
+                                "qty": 5,
+                                "unit_price": "77.77",
+                                "line_discount_type": "flat",
+                                "line_discount_value": "9.99"
+                            },
+                            {
+                                "sku": "SAREE-BLUE",
+                                "qty": 2,
+                                "unit_price": "455.55",
+                                "line_discount_type": "percent",
+                                "line_discount_value": "12.5"
+                            }
+                        ],
+                        "discount_type": "percent",
+                        "discount_value": "3",
+                        "shipping_cost": "35",
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SOCKS": 18,
+                        "SAREE": 12
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": true,
+                "items": [
+                    {
+                        "sku": "SOCKS",
+                        "qty": 5,
+                        "unit_price": "77.77",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "9.99",
+                        "tax_rate": "12.00"
+                    },
+                    {
+                        "sku": "SAREE-BLUE",
+                        "qty": 2,
+                        "unit_price": "455.55",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "12.50",
+                        "tax_rate": "5.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "12.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "18.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SOCKS",
+                        "qty": "4",
+                        "unit_price": "77.77",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "9.99"
+                    },
+                    {
+                        "sku": "SAREE-BLUE",
+                        "qty": 2,
+                        "unit_price": "455.55",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "12.50"
+                    }
+                ],
+                "discount_type": "percent",
+                "discount_value": "3.00",
+                "shipping_cost": "35.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    12,
+                    5
+                ],
+                "subtotal": "1098.30",
+                "tax_total": "68.12",
+                "discount_amount": "32.95",
+                "total": "1100.35"
+            }
+        },
+        {
+            "name": "A 12.5% coupon kept through an edit that changes the quantity (the coupon discount is rounded)",
+            "steps": [
+                {
+                    "rates": {
+                        "SOCKS": 18
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SOCKS",
+                                "qty": 3,
+                                "unit_price": "77.77",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": 0,
+                        "coupon_code": "PCT125"
+                    }
+                },
+                {
+                    "rates": {
+                        "SOCKS": 5
+                    }
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SOCKS",
+                        "qty": 3,
+                        "unit_price": "77.77",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "5.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SOCKS",
+                        "qty": "4",
+                        "unit_price": "77.77",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "percent",
+                "discount_value": "12.50",
+                "shipping_cost": "0.00",
+                "coupon_code": "PCT125"
+            },
+            "expected": {
+                "line_rates": [
+                    18
+                ],
+                "subtotal": "311.08",
+                "tax_total": "48.99",
+                "discount_amount": "38.89",
+                "total": "321.18"
+            }
+        },
+        {
+            "name": "A flat 50 coupon on an inclusive order, kept after the store went exclusive and the rate changed",
+            "steps": [
+                {
+                    "rates": {
+                        "CAP": 12
+                    },
+                    "incl": true,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "CAP",
+                                "qty": 1,
+                                "unit_price": "249.99",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": 0,
+                        "shipping_cost": "20",
+                        "coupon_code": "FLAT50"
+                    }
+                },
+                {
+                    "rates": {
+                        "CAP": 18
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": true,
+                "items": [
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "12.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "18.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "50.00",
+                "shipping_cost": "20.00",
+                "coupon_code": "FLAT50"
+            },
+            "expected": {
+                "line_rates": [
+                    12
+                ],
+                "subtotal": "249.99",
+                "tax_total": "21.43",
+                "discount_amount": "50.00",
+                "total": "219.99"
+            }
+        },
+        {
+            "name": "New order, exclusive: the store's current setting and each product's current rate",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 12,
+                        "SAREE": 28
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "create",
+            "page": {
+                "prices_include_tax": false,
+                "items": [],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "28.00",
+                    "SHIRT": "12.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": "2",
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    },
+                    {
+                        "sku": "SAREE-BLUE",
+                        "qty": 1,
+                        "unit_price": "455.55",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    }
+                ],
+                "discount_type": "percent",
+                "discount_value": "10",
+                "shipping_cost": "25",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    12,
+                    28
+                ],
+                "subtotal": "654.55",
+                "tax_total": "136.29",
+                "discount_amount": "65.46",
+                "total": "750.38"
+            }
+        },
+        {
+            "name": "New order, inclusive: the store's current setting and each product's current rate",
+            "steps": [
+                {
+                    "rates": {
+                        "CAP": 18,
+                        "KURTA": 5
+                    },
+                    "incl": true
+                }
+            ],
+            "final": "create",
+            "page": {
+                "prices_include_tax": true,
+                "items": [],
+                "rates": {
+                    "CAP": "18.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "5.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "0.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    },
+                    {
+                        "sku": "KURTA",
+                        "qty": "3",
+                        "unit_price": "33.33",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "7"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": 0,
+                "shipping_cost": 0,
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    18,
+                    5
+                ],
+                "subtotal": "342.98",
+                "tax_total": "42.56",
+                "discount_amount": "0.00",
+                "total": "342.98"
+            }
+        },
+        {
+            "name": "New order with a 12.5% coupon (rounded coupon discount)",
+            "steps": [
+                {
+                    "rates": {
+                        "SOCKS": 18,
+                        "SHIRT": 5
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "create",
+            "page": {
+                "prices_include_tax": false,
+                "items": [],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "5.00",
+                    "SOCKS": "18.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SOCKS",
+                        "qty": 3,
+                        "unit_price": "77.77",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    }
+                ],
+                "discount_type": "percent",
+                "discount_value": 12.5,
+                "shipping_cost": 0,
+                "coupon_code": "PCT125"
+            },
+            "expected": {
+                "line_rates": [
+                    18,
+                    5
+                ],
+                "subtotal": "332.81",
+                "tax_total": "41.10",
+                "discount_amount": "41.60",
+                "total": "332.31"
+            }
+        },
+        {
+            "name": "An edit with no changes keeps the saved totals, after every rate and the store setting changed",
+            "unchanged": true,
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 12,
+                        "CAP": 18,
+                        "SAREE": 5
+                    },
+                    "incl": false,
+                    "create": {
+                        "rows": [
+                            {
+                                "sku": "SHIRT",
+                                "qty": 2,
+                                "unit_price": "99.50",
+                                "line_discount_type": "flat",
+                                "line_discount_value": "5"
+                            },
+                            {
+                                "sku": "SAREE-RED",
+                                "qty": 1,
+                                "unit_price": "300.50",
+                                "line_discount_type": "percent",
+                                "line_discount_value": "10"
+                            },
+                            {
+                                "sku": "CAP",
+                                "qty": 1,
+                                "unit_price": "249.99",
+                                "line_discount_type": "flat",
+                                "line_discount_value": 0
+                            }
+                        ],
+                        "discount_type": "flat",
+                        "discount_value": "20",
+                        "shipping_cost": "40",
+                        "coupon_code": ""
+                    }
+                },
+                {
+                    "rates": {
+                        "SHIRT": 28,
+                        "CAP": 0,
+                        "SAREE": 18
+                    },
+                    "incl": true
+                }
+            ],
+            "final": "edit",
+            "page": {
+                "prices_include_tax": false,
+                "items": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "5.00",
+                        "tax_rate": "12.00"
+                    },
+                    {
+                        "sku": "SAREE-RED",
+                        "qty": 1,
+                        "unit_price": "300.50",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "10.00",
+                        "tax_rate": "5.00"
+                    },
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": null,
+                        "line_discount_value": "0.00",
+                        "tax_rate": "18.00"
+                    }
+                ],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "0.00",
+                    "SAREE": "18.00",
+                    "SHIRT": "28.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 2,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "5.00"
+                    },
+                    {
+                        "sku": "SAREE-RED",
+                        "qty": 1,
+                        "unit_price": "300.50",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "10.00"
+                    },
+                    {
+                        "sku": "CAP",
+                        "qty": 1,
+                        "unit_price": "249.99",
+                        "line_discount_type": "flat",
+                        "line_discount_value": "0.00"
+                    }
+                ],
+                "discount_type": "flat",
+                "discount_value": "20.00",
+                "shipping_cost": "40.00",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    12,
+                    5,
+                    18
+                ],
+                "subtotal": "714.44",
+                "tax_total": "79.51",
+                "discount_amount": "20.00",
+                "total": "813.95"
+            }
+        },
+        {
+            "name": "Rounding at half-paisa boundaries on a new order: 5% of 99.50 per line, and 3 x 33.33 less 7% at 18%",
+            "steps": [
+                {
+                    "rates": {
+                        "SHIRT": 5,
+                        "KURTA": 18
+                    },
+                    "incl": false
+                }
+            ],
+            "final": "create",
+            "page": {
+                "prices_include_tax": false,
+                "items": [],
+                "rates": {
+                    "CAP": "0.00",
+                    "DUPATTA": "0.00",
+                    "KURTA": "18.00",
+                    "SAREE": "0.00",
+                    "SHIRT": "5.00",
+                    "SOCKS": "0.00"
+                }
+            },
+            "form": {
+                "rows": [
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    },
+                    {
+                        "sku": "SHIRT",
+                        "qty": 1,
+                        "unit_price": "99.50",
+                        "line_discount_type": "flat",
+                        "line_discount_value": 0
+                    },
+                    {
+                        "sku": "KURTA",
+                        "qty": 3,
+                        "unit_price": "33.33",
+                        "line_discount_type": "percent",
+                        "line_discount_value": "7"
+                    }
+                ],
+                "discount_type": "percent",
+                "discount_value": "12.5",
+                "shipping_cost": "0.05",
+                "coupon_code": ""
+            },
+            "expected": {
+                "line_rates": [
+                    5,
+                    5,
+                    18
+                ],
+                "subtotal": "291.99",
+                "tax_total": "23.35",
+                "discount_amount": "36.50",
+                "total": "278.89"
+            }
+        }
+    ]
+}

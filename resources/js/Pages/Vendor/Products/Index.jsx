@@ -1,5 +1,5 @@
-import { Head, Link, router } from '@inertiajs/react';
-import { Package, Plus, Eye, Pencil, Trash2, Upload, Copy } from 'lucide-react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import { Package, Plus, Eye, Pencil, Trash2, Upload, Download, Copy, Archive, ArchiveRestore } from 'lucide-react';
 import { useState } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import { useStorePath, useCan } from '@/lib/storePath';
@@ -7,6 +7,15 @@ import Badge from '@/Components/Badge';
 import Button from '@/Components/Button';
 import DataTable from '@/Components/DataTable';
 import SearchableSelect from '@/Components/SearchableSelect';
+import PermanentDeleteDialog from '@/Components/Products/PermanentDeleteDialog';
+import ProductThumb from '@/Components/Products/ProductThumb';
+import { archiveConfirmText, restoreConfirmText } from '@/lib/productArchive';
+import { exportHref } from '@/lib/productExport';
+
+function formatDate(dateString) {
+    if (!dateString) return '—';
+    return new Date(dateString).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 const formatCurrency = (v) => '₹' + Number(v || 0).toLocaleString('en-IN');
 
@@ -19,7 +28,10 @@ function StockBadge({ qty, threshold }) {
 export default function Index({ products, categories = [], filters = {} }) {
     const url = useStorePath();
     const can = useCan();
+    const { errors = {} } = usePage().props;
     const [search, setSearch] = useState(filters.search || '');
+    const [deleteTarget, setDeleteTarget] = useState(null); // archived product being deleted permanently
+    const archivedView = filters.status === 'archived'; // P3: its own view, with Restore / Delete permanently
 
     const categoryOptions = categories.map((c) => ({ value: c.id, label: c.name }));
     const selectedCategory = categoryOptions.find((o) => String(o.value) === String(filters.category_id)) || null;
@@ -28,10 +40,22 @@ export default function Index({ products, categories = [], filters = {} }) {
         router.get(url('/products'), { search, status: filters.status || '', category_id: filters.category_id || '', ...overrides }, { preserveState: true, replace: true });
     }
 
-    function handleDelete(e, product) {
+    // Delete = archive (D4): nothing is removed and it can be restored
+    function handleArchive(e, product) {
         e.stopPropagation();
-        if (!window.confirm(`Delete "${product.name}"? This cannot be undone.`)) return;
+        if (!window.confirm(archiveConfirmText(product))) return;
         router.delete(url(`/products/${product.id}`));
+    }
+
+    function handleRestore(e, product) {
+        e.stopPropagation();
+        if (!window.confirm(restoreConfirmText(product))) return;
+        router.post(url(`/products/${product.id}/restore`), {}, { preserveScroll: true });
+    }
+
+    function handlePermanentDelete(e, product) {
+        e.stopPropagation();
+        setDeleteTarget(product);
     }
 
     function handleDuplicate(e, product) {
@@ -45,11 +69,15 @@ export default function Index({ products, categories = [], filters = {} }) {
             key: 'name',
             label: 'Product',
             render: (row) => (
-                <div>
-                    <Link href={url(`/products/${row.id}`)} className="text-sm font-semibold text-gray-900 hover:text-primary-600 transition">
-                        {row.name}
-                    </Link>
-                    {row.sku && <p className="text-xs text-gray-400 font-mono mt-0.5">SKU: {row.sku}</p>}
+                <div className="flex items-center gap-3">
+                    {/* P5: Main Image (thumbnail, or the original) - placeholder without images */}
+                    <ProductThumb src={row.main_image} size={40} />
+                    <div className="min-w-0">
+                        <Link href={url(`/products/${row.id}`)} className="text-sm font-semibold text-gray-900 hover:text-primary-600 transition">
+                            {row.name}
+                        </Link>
+                        {row.sku && <p className="text-xs text-gray-400 font-mono mt-0.5">SKU: {row.sku}</p>}
+                    </div>
                 </div>
             ),
         },
@@ -108,6 +136,12 @@ export default function Index({ products, categories = [], filters = {} }) {
             hideOnMobile: true,
             render: (row) => <Badge color={row.status === 'active' ? 'success' : 'gray'}>{row.status === 'active' ? 'Active' : 'Draft'}</Badge>,
         },
+        ...(archivedView ? [{
+            key: 'deleted_at',
+            label: 'Archived on',
+            hideOnMobile: true,
+            render: (row) => <span className="text-sm text-gray-600">{formatDate(row.deleted_at)}</span>,
+        }] : []),
         {
             key: 'actions',
             label: 'Actions',
@@ -119,17 +153,36 @@ export default function Index({ products, categories = [], filters = {} }) {
                     <Link href={url(`/products/${row.id}`)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="View">
                         <Eye className="h-4 w-4" />
                     </Link>
-                    <Link href={url(`/products/${row.id}/edit`)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Edit">
-                        <Pencil className="h-4 w-4" />
-                    </Link>
-                    {can('products.create') && (
-                        <button onClick={(e) => handleDuplicate(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Duplicate">
-                            <Copy className="h-4 w-4" />
-                        </button>
+                    {archivedView ? (
+                        can('products.delete') && (
+                            <>
+                                <button onClick={(e) => handleRestore(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-emerald-50 hover:text-emerald-600 transition" title="Restore" data-restore={row.id}>
+                                    <ArchiveRestore className="h-4 w-4" />
+                                </button>
+                                <button onClick={(e) => handlePermanentDelete(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition" title="Delete permanently" data-permanent-delete={row.id}>
+                                    <Trash2 className="h-4 w-4" />
+                                </button>
+                            </>
+                        )
+                    ) : (
+                        <>
+                            {can('products.update') && (
+                                <Link href={url(`/products/${row.id}/edit`)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Edit">
+                                    <Pencil className="h-4 w-4" />
+                                </Link>
+                            )}
+                            {can('products.create') && (
+                                <button onClick={(e) => handleDuplicate(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Duplicate">
+                                    <Copy className="h-4 w-4" />
+                                </button>
+                            )}
+                            {can('products.delete') && (
+                                <button onClick={(e) => handleArchive(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-amber-50 hover:text-amber-600 transition" title="Archive" data-archive={row.id}>
+                                    <Archive className="h-4 w-4" />
+                                </button>
+                            )}
+                        </>
                     )}
-                    <button onClick={(e) => handleDelete(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition" title="Delete">
-                        <Trash2 className="h-4 w-4" />
-                    </button>
                 </div>
             ),
         },
@@ -161,6 +214,7 @@ export default function Index({ products, categories = [], filters = {} }) {
                         <option value="">All Statuses</option>
                         <option value="active">Active</option>
                         <option value="draft">Draft</option>
+                        <option value="archived">Archived</option>
                     </select>
                     <div className="w-full sm:w-48">
                         <SearchableSelect
@@ -173,16 +227,41 @@ export default function Index({ products, categories = [], filters = {} }) {
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button href={url('/products/import')} size="sm" variant="outline">
-                        <Upload className="h-4 w-4" />
-                        Import CSV
-                    </Button>
+                    {can('products.create') && (
+                        <Button href={url('/products/import')} size="sm" variant="outline">
+                            <Upload className="h-4 w-4" />
+                            Import CSV
+                        </Button>
+                    )}
+                    {/* P6: a plain link (not an Inertia visit, no download attribute: a failed export comes back to this
+                        list with its message) for the list as shown - its filters, with the search as typed */}
+                    {can('products.read') && can('products.create') && (
+                        <a
+                            href={exportHref(url('/products/export'), { ...filters, search })}
+                            className="inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-offset-2 border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 hover:border-gray-400 focus:ring-primary-300"
+                            data-export-csv
+                        >
+                            <Download className="h-4 w-4" />
+                            Export CSV
+                        </a>
+                    )}
                     <Button href={url('/products/create')} size="sm">
                         <Plus className="h-4 w-4" />
                         Add Product
                     </Button>
                 </div>
             </div>
+
+            {archivedView && (
+                <p className="mb-4 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800" data-archived-view>
+                    Archived products are hidden from product lists, pickers and stock reports; their stock, variants, stock history
+                    and past orders and purchases are kept. Restore brings a product back as it was. Delete permanently is only
+                    possible for a product with no stock that never appeared in an order or on a purchase bill.
+                </p>
+            )}
+            {errors.restore && (
+                <p className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700" data-restore-error>{errors.restore}</p>
+            )}
 
             <DataTable
                 columns={columns}
@@ -191,10 +270,12 @@ export default function Index({ products, categories = [], filters = {} }) {
                 filterUrl={url('/products')}
                 filters={filters}
                 onRowClick={(row) => router.visit(url(`/products/${row.id}`))}
-                emptyIcon={Package}
-                emptyTitle="No products yet"
-                emptyDescription="Add your first product to start selling."
+                emptyIcon={archivedView ? Archive : Package}
+                emptyTitle={archivedView ? 'No archived products' : 'No products yet'}
+                emptyDescription={archivedView ? 'Products you archive appear here.' : 'Add your first product to start selling.'}
             />
+
+            <PermanentDeleteDialog product={deleteTarget} onClose={() => setDeleteTarget(null)} />
         </VendorLayout>
     );
 }

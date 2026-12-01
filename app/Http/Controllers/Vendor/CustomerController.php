@@ -8,6 +8,8 @@ use App\Models\CouponIssuance;
 use App\Models\Customer;
 use App\Models\Store;
 use App\Services\CouponService;
+use App\Support\WhatsappNumber;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -15,6 +17,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class CustomerController extends Controller
 {
+    /** The customers form's duplicate-number message (unchanged wording; H4 also uses it for a simultaneous save). */
+    private const DUPLICATE_WHATSAPP = 'A customer with this WhatsApp number already exists.';
+
     public function index(Request $request, Store $store)
     {
         $query = $store->customers();
@@ -67,18 +72,31 @@ class CustomerController extends Controller
 
         $validated['whatsapp'] = Customer::normalizeWhatsapp($validated['whatsapp']);
 
-        if ($store->customers()->where('whatsapp', $validated['whatsapp'])->exists()) {
-            return back()->withErrors(['whatsapp' => 'A customer with this WhatsApp number already exists.']);
+        // H4: "+" and 8-15 digits once normalised (a value with no digits used to be saved as an empty number)
+        if (!WhatsappNumber::isValid($validated['whatsapp'])) {
+            return back()->withErrors(['whatsapp' => WhatsappNumber::INVALID]);
         }
 
-        $store->customers()->create($validated);
+        if ($store->customers()->where('whatsapp', $validated['whatsapp'])->exists()) {
+            return back()->withErrors(['whatsapp' => self::DUPLICATE_WHATSAPP]);
+        }
 
-        return redirect()->route('customers.index')->with('success', 'Customer added successfully.');
+        try {
+            $store->customers()->create($validated);
+        } catch (UniqueConstraintViolationException) {
+            // H4: saved by a simultaneous request since the check above - the same answer, not a database error
+            return back()->withErrors(['whatsapp' => self::DUPLICATE_WHATSAPP]);
+        }
+
+        // F1: without customers.read the customer list is closed to this user - back to a new customer form, with the confirmation
+        return redirect()->route($request->user()->hasPermission($store, 'customers.read') ? 'customers.index' : 'customers.create')
+            ->with('success', 'Customer added successfully.');
     }
 
     public function show(Store $store, Customer $customer)
     {
-        $customer->load(['orders' => fn ($q) => $q->with('items.product:id,name')->orderBy('order_date', 'desc')]);
+        // Orders audit C1: only this store's orders (an order of another store saved before C1 may point at this customer)
+        $customer->load(['orders' => fn ($q) => $q->where('store_id', $store->id)->with('items.product:id,name')->orderBy('order_date', 'desc')]);
 
         $issuances = CouponIssuance::with('coupon:id,name,code,discount_type,discount_value,min_order_value')
             ->where('customer_id', $customer->id)
@@ -146,16 +164,26 @@ class CustomerController extends Controller
 
         $validated['whatsapp'] = Customer::normalizeWhatsapp($validated['whatsapp']);
 
+        // H4: "+" and 8-15 digits once normalised
+        if (!WhatsappNumber::isValid($validated['whatsapp'])) {
+            return back()->withErrors(['whatsapp' => WhatsappNumber::INVALID]);
+        }
+
         $exists = $store->customers()
             ->where('whatsapp', $validated['whatsapp'])
             ->where('id', '!=', $customer->id)
             ->exists();
 
         if ($exists) {
-            return back()->withErrors(['whatsapp' => 'A customer with this WhatsApp number already exists.']);
+            return back()->withErrors(['whatsapp' => self::DUPLICATE_WHATSAPP]);
         }
 
-        $customer->update($validated);
+        try {
+            $customer->update($validated);
+        } catch (UniqueConstraintViolationException) {
+            // H4: saved by a simultaneous request since the check above - the same answer, not a database error
+            return back()->withErrors(['whatsapp' => self::DUPLICATE_WHATSAPP]);
+        }
 
         return redirect()->route('customers.index')->with('success', 'Customer updated successfully.');
     }

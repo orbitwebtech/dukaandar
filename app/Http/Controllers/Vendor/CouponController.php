@@ -7,7 +7,9 @@ use App\Models\Coupon;
 use App\Models\Customer;
 use App\Models\Store;
 use App\Services\CouponService;
+use App\Support\DiscountLimits;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
 class CouponController extends Controller
@@ -32,12 +34,13 @@ class CouponController extends Controller
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:50',
             'discount_type' => 'required|in:flat,percent',
-            'discount_value' => 'required|numeric|min:0',
+            // H1 (D4): a percentage coupon can't take more than 100 % (a flat coupon has no maximum)
+            'discount_value' => ['required', 'numeric', 'min:0', Rule::when($request->input('discount_type') === 'percent', 'max:100')],
             'min_order_value' => 'nullable|numeric|min:0',
             'valid_days' => 'required|integer|min:1',
             'auto_send_threshold' => 'nullable|numeric|min:0',
             'active' => 'boolean',
-        ]);
+        ], ['discount_value.max' => DiscountLimits::COUPON_PERCENT]);
 
         $validated['code'] = strtoupper($validated['code']);
 
@@ -47,7 +50,9 @@ class CouponController extends Controller
 
         $store->coupons()->create($validated);
 
-        return redirect()->route('coupons.index')->with('success', 'Coupon created.');
+        // F1: without coupons.read the coupon list is closed to this user - back to a new coupon form, with the confirmation
+        return redirect()->route($request->user()->hasPermission($store, 'coupons.read') ? 'coupons.index' : 'coupons.create')
+            ->with('success', 'Coupon created.');
     }
 
     public function edit(Store $store, Coupon $coupon)
@@ -61,12 +66,13 @@ class CouponController extends Controller
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:50',
             'discount_type' => 'required|in:flat,percent',
-            'discount_value' => 'required|numeric|min:0',
+            // H1 (D4): a percentage coupon can't take more than 100 % (a flat coupon has no maximum)
+            'discount_value' => ['required', 'numeric', 'min:0', Rule::when($request->input('discount_type') === 'percent', 'max:100')],
             'min_order_value' => 'nullable|numeric|min:0',
             'valid_days' => 'required|integer|min:1',
             'auto_send_threshold' => 'nullable|numeric|min:0',
             'active' => 'boolean',
-        ]);
+        ], ['discount_value.max' => DiscountLimits::COUPON_PERCENT]);
 
         $validated['code'] = strtoupper($validated['code']);
         $coupon->update($validated);

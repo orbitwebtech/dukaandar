@@ -33,7 +33,7 @@ export default function CustomersIndex({ customers, filters = {}, cities = [] })
 
     const handleDelete = (e, customer) => {
         e.stopPropagation();
-        if (!window.confirm(`Delete ${customer.name}? This cannot be undone.`)) return;
+        if (!window.confirm(`Delete ${customer.name}? They will be removed from your customer list. Their past orders and invoices are kept.`)) return;
         router.delete(url(`/customers/${customer.id}`), { preserveState: true });
     };
 

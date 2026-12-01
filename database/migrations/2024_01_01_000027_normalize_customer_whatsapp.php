@@ -11,7 +11,10 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Customer::query()->chunkById(200, function ($customers) {
+        // withoutGlobalScopes(): every row as the table is at THIS point of the migration history. The Customer model
+        // later gained SoftDeletes (000040, Orders audit C2), whose scope reads customers.deleted_at - a column that
+        // does not exist yet when this migration runs on a fresh database. No behaviour change: nothing is deleted yet.
+        Customer::withoutGlobalScopes()->chunkById(200, function ($customers) {
             foreach ($customers as $customer) {
                 $normalized = Customer::normalizeWhatsapp($customer->whatsapp);
 
@@ -20,7 +23,7 @@ return new class extends Migration
                 }
 
                 // Respect the (store_id, whatsapp) unique constraint — skip on clash.
-                $clash = Customer::where('store_id', $customer->store_id)
+                $clash = Customer::withoutGlobalScopes()->where('store_id', $customer->store_id)
                     ->where('whatsapp', $normalized)
                     ->where('id', '!=', $customer->id)
                     ->exists();

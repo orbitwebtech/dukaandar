@@ -5,9 +5,17 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * Deleted customers are soft-deleted (Orders audit C2): they leave every customer list and can't be picked for a
+ * new order, while their orders, invoices and coupon history stay intact. Order history reaches them through
+ * Order::customer(), which includes deleted customers.
+ */
 class Customer extends Model
 {
+    use SoftDeletes;
+
     protected $fillable = [
         'store_id', 'name', 'whatsapp', 'city', 'address', 'birthdate', 'anniversary', 'size_pref',
         'type', 'notes', 'total_orders', 'total_spent',
@@ -60,9 +68,11 @@ class Customer extends Model
 
     public function updateStats(): void
     {
-        $this->total_orders = $this->orders()->whereIn('status', ['confirmed', 'delivered'])->count();
-        $this->total_spent = $this->orders()->whereIn('status', ['confirmed', 'delivered'])->sum('total');
-        $this->last_order_date = $this->orders()->whereIn('status', ['confirmed', 'delivered'])->max('order_date');
+        // Orders audit C1: only orders of the customer's OWN store count, so an order of another store (one saved
+        // before C1 could point at this customer) never inflates their stats or type.
+        $this->total_orders = $this->orders()->where('store_id', $this->store_id)->whereIn('status', ['confirmed', 'delivered'])->count();
+        $this->total_spent = $this->orders()->where('store_id', $this->store_id)->whereIn('status', ['confirmed', 'delivered'])->sum('total');
+        $this->last_order_date = $this->orders()->where('store_id', $this->store_id)->whereIn('status', ['confirmed', 'delivered'])->max('order_date');
 
         if ($this->total_orders >= 5) {
             $this->type = 'vip';

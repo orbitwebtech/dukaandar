@@ -1,14 +1,33 @@
+import { useState } from 'react';
 import { Head, router, useForm } from '@inertiajs/react';
 import { Plus, Trash2, Copy } from 'lucide-react';
 import VendorLayout from '@/Layouts/VendorLayout';
-import { useStorePath } from '@/lib/storePath';
+import { useStorePath, useCan } from '@/lib/storePath';
+import { categoryOptionsFor, newCategoryRequestOptions, NEW_CATEGORY } from '@/lib/newCategory';
+import { errorsForVariant, reindexVariantErrors, afterRemove, afterInsert } from '@/lib/variantErrors';
 import Card, { CardHeader } from '@/Components/Card';
 import Button from '@/Components/Button';
 import Label from '@/Components/Label';
 import TextInput from '@/Components/TextInput';
 import SearchableSelect from '@/Components/SearchableSelect';
+import ProductImagesField from '@/Components/Products/ProductImagesField';
+import { fromSaved, imageErrors, submitPlan } from '@/lib/productImages';
 
-function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
+// Lowest stock the field accepts: 0, or the (negative) stock the form opened with, so a product
+// whose stock is already below zero can still be saved. Same rule as ProductController::update().
+const stockMin = (original) => Math.min(0, Number(original) || 0);
+
+// Variant fields that show their error right under their own input; any other variant error
+// (e.g. a malformed hidden value) is listed at the top of the card so it is never invisible.
+const INLINE_VARIANT_FIELDS = ['attributes', 'sku', 'barcode', 'cost_price', 'price', 'stock_qty', 'low_stock_threshold'];
+
+// errors: this variant's errors by field ({ price: '…' }), see errorsForVariant() in lib/variantErrors
+// limits: the product price limits sent with the page (ProductPriceLimits::forForm()) - the browser blocks saving above them
+export function VariantRow({ variant, index, onChange, onRemove, onDuplicate, errors = {}, limits = {} }) {
+    const hasErrors = Object.keys(errors).length > 0;
+    const otherErrors = Object.entries(errors).filter(([field]) => !INLINE_VARIANT_FIELDS.includes(field.split('.')[0]));
+    const attributeErrors = Object.entries(errors).filter(([field]) => field.split('.')[0] === 'attributes').map(([, msg]) => msg);
+
     function updateField(field, value) {
         onChange(index, { ...variant, [field]: value });
     }
@@ -34,9 +53,15 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
     }
 
     return (
-        <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 space-y-3">
+        <div
+            data-variant-card={index}
+            className={`rounded-lg border p-4 space-y-3 ${hasErrors ? 'border-danger-500 bg-red-50/40' : 'border-gray-200 bg-gray-50'}`}
+        >
             <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-gray-700">Variant {index + 1}</span>
+                <span className="text-sm font-medium text-gray-700">
+                    Variant {index + 1}
+                    {hasErrors && <span className="ml-2 text-xs font-medium text-danger-500">Please fix the highlighted fields</span>}
+                </span>
                 <div className="flex items-center gap-3">
                     <button
                         type="button"
@@ -56,6 +81,12 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
                     </button>
                 </div>
             </div>
+
+            {otherErrors.length > 0 && (
+                <ul className="text-sm text-danger-500">
+                    {otherErrors.map(([field, msg]) => <li key={field}>{msg}</li>)}
+                </ul>
+            )}
 
             {/* Attributes */}
             <div className="space-y-2">
@@ -92,15 +123,19 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
                 >
                     + Add attribute
                 </button>
+                {attributeErrors.map((msg) => (
+                    <p key={msg} className="text-sm text-danger-500">{msg}</p>
+                ))}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                     <Label>SKU</Label>
                     <TextInput
                         value={variant.sku || ''}
                         onChange={(e) => updateField('sku', e.target.value)}
                         placeholder="VAR-001"
+                        error={errors.sku}
                     />
                 </div>
                 <div>
@@ -109,6 +144,7 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
                         value={variant.barcode || ''}
                         onChange={(e) => updateField('barcode', e.target.value)}
                         placeholder="EAN/UPC"
+                        error={errors.barcode}
                     />
                 </div>
                 <div>
@@ -116,10 +152,12 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
                     <TextInput
                         type="number"
                         min="0"
+                        max={limits.cost_price_max}
                         step="0.01"
                         value={variant.cost_price || ''}
                         onChange={(e) => updateField('cost_price', e.target.value)}
                         placeholder="0.00"
+                        error={errors.cost_price}
                     />
                 </div>
                 <div>
@@ -127,20 +165,34 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
                     <TextInput
                         type="number"
                         min="0"
+                        max={limits.selling_price_max}
                         step="0.01"
                         value={variant.price || ''}
                         onChange={(e) => updateField('price', e.target.value)}
                         placeholder="0.00"
+                        error={errors.price}
                     />
                 </div>
                 <div>
                     <Label>Stock Qty</Label>
                     <TextInput
                         type="number"
-                        min="0"
+                        min={stockMin(variant.stock_qty_original)}
                         value={variant.stock_qty || ''}
                         onChange={(e) => updateField('stock_qty', e.target.value)}
                         placeholder="0"
+                        error={errors.stock_qty}
+                    />
+                </div>
+                <div>
+                    <Label>Low Stock Alert</Label>
+                    <TextInput
+                        type="number"
+                        min="0"
+                        value={variant.low_stock_threshold ?? ''}
+                        onChange={(e) => updateField('low_stock_threshold', e.target.value)}
+                        placeholder="5"
+                        error={errors.low_stock_threshold}
                     />
                 </div>
             </div>
@@ -161,8 +213,9 @@ function VariantRow({ variant, index, onChange, onRemove, onDuplicate }) {
     );
 }
 
-export default function Form({ product, categories = [] }) {
+export default function Form({ product, categories = [], productImages = [], limits = {} }) {
     const url = useStorePath();
+    const can = useCan();
     const isEditing = !!product;
 
     const initialVariants = product?.variants?.map((v) => ({
@@ -172,13 +225,19 @@ export default function Form({ product, categories = [] }) {
         price: v.price || '',
         cost_price: v.cost_price || '',
         stock_qty: v.stock_qty ?? '',
+        stock_qty_original: v.stock_qty ?? 0, // stock when the form opened: the server applies only the change
+        low_stock_threshold: v.low_stock_threshold ?? '', // keep the saved threshold (blank = none)
         is_default: !!v.is_default,
         attributes: Array.isArray(v.attributes)
             ? v.attributes
             : Object.entries(v.attributes || {}).map(([key, value]) => ({ key, value })),
     })) || [];
 
-    const { data, setData, post, put, processing, errors } = useForm({
+    // Images (P5): Main Image first. `touched` stays false until the user changes images - an untouched form sends
+    // no image fields, so the server leaves the saved images exactly as they are.
+    const [images, setImages] = useState(() => ({ items: fromSaved(productImages), removed: [], touched: false }));
+
+    const { data, setData, post, put, transform, processing, errors, setError, clearErrors } = useForm({
         name: product?.name || '',
         sku: product?.sku || '',
         barcode: product?.barcode || '',
@@ -189,46 +248,41 @@ export default function Form({ product, categories = [] }) {
         tax_rate: product?.tax_rate ?? '',
         selling_price: product?.selling_price || '',
         stock_qty: product?.stock_qty ?? '',
+        // Edit only: stock when the form opened. The server applies (stock_qty - this) to the CURRENT
+        // stock, so orders / purchases saved meanwhile are never overwritten.
+        stock_qty_original: product ? (product.stock_qty ?? 0) : null,
         low_stock_threshold: product?.low_stock_threshold ?? 5,
         status: product?.status || 'active',
         variants: initialVariants,
     });
 
-    const categoryOptions = [
-        ...categories.map((c) => ({ value: c.id, label: c.name })),
-        { value: '__new__', label: '+ Add New Category' },
-    ];
+    // "+ Add New Category" only for users with categories.create (the server enforces it too).
+    const categoryOptions = categoryOptionsFor(categories, can('categories.create'));
 
     const selectedCategory = categoryOptions.find((o) => String(o.value) === String(data.category_id)) || null;
 
     function handleCategoryChange(option) {
         if (!option) {
             setData('category_id', '');
+            clearErrors('category_id');
             return;
         }
-        if (option.value === '__new__') {
+        if (option.value === NEW_CATEGORY) {
             const name = window.prompt('New category name:');
             if (!name) return;
-            router.post(
-                url('/categories'),
-                { name },
-                {
-                    preserveState: true,
-                    onSuccess: (page) => {
-                        const created = page.props.newCategory;
-                        if (created) setData('category_id', created.id);
-                    },
-                }
-            );
+            // Created -> selected here; refused -> its error shows under Category (see lib/newCategory.js).
+            router.post(url('/categories'), { name }, newCategoryRequestOptions({ setData, setError, clearErrors }));
             return;
         }
         setData('category_id', option.value);
+        clearErrors('category_id');
     }
 
     function addVariant() {
         setData('variants', [
             ...data.variants,
-            { sku: '', barcode: '', price: '', cost_price: '', stock_qty: '', is_default: false, attributes: [{ key: '', value: '' }] },
+            // New variants start with the same default threshold as simple products and Purchase-created variants (5)
+            { sku: '', barcode: '', price: '', cost_price: '', stock_qty: '', low_stock_threshold: 5, is_default: false, attributes: [{ key: '', value: '' }] },
         ]);
     }
 
@@ -238,10 +292,17 @@ export default function Form({ product, categories = [] }) {
         setData('variants', variants);
     }
 
+    // Variant errors are keyed by position (variants.<index>.<field>); when cards move, move their errors too.
+    function moveVariantErrors(newIndexOf) {
+        clearErrors();
+        setError(reindexVariantErrors(errors, newIndexOf));
+    }
+
     function removeVariant(index) {
         const variants = [...data.variants];
         variants.splice(index, 1);
         setData('variants', variants);
+        moveVariantErrors(afterRemove(index));
     }
 
     function duplicateVariant(index) {
@@ -249,18 +310,24 @@ export default function Form({ product, categories = [] }) {
         const copy = {
             ...source,
             id: undefined, // save as a new variant, not an edit of the original
+            stock_qty_original: undefined, // a new variant starts with the stock typed for it
             is_default: false, // avoid two defaults; user can re-check if needed
             attributes: (source.attributes || []).map((attr) => ({ ...attr })),
         };
         const variants = [...data.variants];
         variants.splice(index + 1, 0, copy);
         setData('variants', variants);
+        moveVariantErrors(afterInsert(index + 1));
     }
 
     function handleSubmit(e) {
         e.preventDefault();
+        // Images (P5): explicit removals + order; with new files the request is multipart, and an edit then goes as
+        // POST with _method=PUT (lib/productImages.js submitPlan). Without files it is JSON, exactly as before.
+        const plan = submitPlan({ isEdit: isEditing, touched: images.touched, items: images.items, removed: images.removed });
+        transform((formData) => ({ ...formData, ...plan.fields }));
         if (isEditing) {
-            put(url(`/products/${product.id}`));
+            (plan.method === 'post' ? post : put)(url(`/products/${product.id}`));
         } else {
             post(url('/products'));
         }
@@ -335,6 +402,17 @@ export default function Form({ product, categories = [] }) {
                     </div>
                 </Card>
 
+                {/* Images (P5) */}
+                <Card>
+                    <CardHeader title="Images" subtitle="Shown in product lists, orders and purchases" />
+                    <ProductImagesField
+                        items={images.items}
+                        removed={images.removed}
+                        onChange={(next) => setImages({ ...next, touched: true })}
+                        errors={imageErrors(errors)}
+                    />
+                </Card>
+
                 {/* Type */}
                 <Card>
                     <CardHeader title="Product Type" />
@@ -353,6 +431,10 @@ export default function Form({ product, categories = [] }) {
                             </label>
                         ))}
                     </div>
+                    {/* e.g. switching to Simple refused because variants have orders, purchases or stock */}
+                    {errors.type && (
+                        <p data-error-for="type" className="mt-2 text-sm text-danger-500">{errors.type}</p>
+                    )}
                 </Card>
 
                 <Card>
@@ -383,6 +465,7 @@ export default function Form({ product, categories = [] }) {
                                 <TextInput
                                     type="number"
                                     min="0"
+                                    max={limits.selling_price_max}
                                     step="0.01"
                                     value={data.selling_price}
                                     onChange={(e) => setData('selling_price', e.target.value)}
@@ -396,6 +479,7 @@ export default function Form({ product, categories = [] }) {
                                 <TextInput
                                     type="number"
                                     min="0"
+                                    max={limits.cost_price_max}
                                     step="0.01"
                                     value={data.cost_price}
                                     onChange={(e) => setData('cost_price', e.target.value)}
@@ -408,7 +492,7 @@ export default function Form({ product, categories = [] }) {
                                 <Label required>Stock Quantity</Label>
                                 <TextInput
                                     type="number"
-                                    min="0"
+                                    min={stockMin(data.stock_qty_original)}
                                     value={data.stock_qty}
                                     onChange={(e) => setData('stock_qty', e.target.value)}
                                     placeholder="0"
@@ -458,13 +542,15 @@ export default function Form({ product, categories = [] }) {
                                         onChange={updateVariant}
                                         onRemove={removeVariant}
                                         onDuplicate={duplicateVariant}
+                                        errors={errorsForVariant(errors, i)}
+                                        limits={limits}
                                     />
                                 ))}
                             </div>
                         )}
 
                         {errors.variants && (
-                            <p className="mt-2 text-sm text-danger-500">{errors.variants}</p>
+                            <p data-error-for="variants" className="mt-2 text-sm text-danger-500">{errors.variants}</p>
                         )}
                     </Card>
                 )}

@@ -1,8 +1,9 @@
 *.log
 .DS_Store
+# Environment files: every variant is local-only (credentials, keys); only the template is committed
 .env
-.env.backup
-.env.production
+.env.*
+!.env.example
 .phpactor.json
 .phpunit.result.cache
 /.cursor/
@@ -33,3 +34,8 @@ bootstrap/cache/*
 
 # Local archives (don't commit these — they should never be in the repo)
 *.zip
+
+# Database dumps and backups (they can contain customer data and password hashes)
+*.sql
+*.sql.gz
+*.dump

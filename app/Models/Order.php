@@ -5,9 +5,16 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * Orders audit M4: a deleted order is soft-deleted (deleted_at) - it and its lines stay in the database, hidden from the
+ * app by the SoftDeletes scope (raw joins on orders must add whereNull('orders.deleted_at') themselves). No restore.
+ */
 class Order extends Model
 {
+    use SoftDeletes;
+
     protected $fillable = [
         'store_id', 'order_number', 'customer_id', 'sales_user_id', 'order_date',
         'subtotal', 'discount_type', 'discount_value', 'discount_amount',
@@ -33,9 +40,10 @@ class Order extends Model
         return $this->belongsTo(Store::class);
     }
 
+    /** Includes deleted (soft-deleted) customers, so past orders, invoices and reports keep showing them (C2). */
     public function customer(): BelongsTo
     {
-        return $this->belongsTo(Customer::class);
+        return $this->belongsTo(Customer::class)->withTrashed();
     }
 
     public function salesPerson(): BelongsTo
@@ -48,10 +56,11 @@ class Order extends Model
         return $this->hasMany(OrderItem::class);
     }
 
+    /** M4: deleted orders count too (withTrashed), so a deleted order's number - even the newest one - is never given again. */
     public static function generateOrderNumber(int $storeId): string
     {
         $prefix = 'ORD';
-        $lastOrder = static::where('store_id', $storeId)->orderBy('id', 'desc')->first();
+        $lastOrder = static::withTrashed()->where('store_id', $storeId)->orderBy('id', 'desc')->first();
         $nextNum = $lastOrder ? (intval(substr($lastOrder->order_number, 4)) + 1) : 1;
         return $prefix . '-' . str_pad($nextNum, 4, '0', STR_PAD_LEFT);
     }

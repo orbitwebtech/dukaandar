@@ -119,14 +119,17 @@ export default function ProductsImport() {
                         <div>
                             <p className="font-semibold mb-1">Required columns:</p>
                             <p className="text-xs text-gray-600"><code className="bg-gray-100 px-1 rounded">type</code> · <code className="bg-gray-100 px-1 rounded">name</code> · <code className="bg-gray-100 px-1 rounded">sku</code></p>
+                            <p className="text-xs text-gray-500 mt-1">Column names may use any letter case (<code className="bg-gray-100 px-1 rounded">SKU</code>, <code className="bg-gray-100 px-1 rounded">Type</code>), except <code className="bg-gray-100 px-1 rounded">tax_rate</code>, which must be written exactly like that.</p>
                         </div>
                         <div>
-                            <p className="font-semibold mb-1">Optional columns:</p>
+                            <p className="font-semibold mb-1">Optional columns (leave out any you don't need):</p>
                             <p className="text-xs text-gray-600">
+                                <code className="bg-gray-100 px-1 rounded">barcode</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">category</code> (auto-created) ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">description</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">cost_price</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">selling_price</code> (simple only) ·{' '}
+                                <code className="bg-gray-100 px-1 rounded">tax_rate</code> (GST %, see below) ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">stock_qty</code> (simple only) ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">low_stock_threshold</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">status</code> (active/draft, default active)
@@ -137,6 +140,7 @@ export default function ProductsImport() {
                             <p className="text-xs text-gray-600">
                                 <code className="bg-gray-100 px-1 rounded">variant_attributes</code> e.g. <code className="bg-gray-100 px-1 rounded">Color:Red|Size:M</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">variant_sku</code> ·{' '}
+                                <code className="bg-gray-100 px-1 rounded">variant_barcode</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">variant_cost</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">variant_price</code> ·{' '}
                                 <code className="bg-gray-100 px-1 rounded">variant_stock</code> ·{' '}
@@ -148,6 +152,51 @@ export default function ProductsImport() {
                             <p className="text-xs text-gray-600">
                                 Add <strong>one row per variant</strong>, all sharing the same <code className="bg-white px-1 rounded">sku</code>, <code className="bg-white px-1 rounded">name</code>, and <code className="bg-white px-1 rounded">category</code>. Each row's <code className="bg-white px-1 rounded">variant_attributes</code> defines that variant's attributes (Color, Size, etc.).
                             </p>
+                            <ul className="text-xs text-gray-600 space-y-1 list-disc pl-4 mt-2">
+                                <li>Each row needs <code className="bg-white px-1 rounded">variant_attributes</code>, <code className="bg-white px-1 rounded">variant_price</code> and <code className="bg-white px-1 rounded">variant_stock</code>. A row with a problem (missing or invalid price, badly written attributes, a repeated attribute, the same attributes as an earlier row, a variant SKU already in use) is skipped and listed under Issues; the other variants are still imported.</li>
+                                <li><code className="bg-white px-1 rounded">variant_attributes</code> is written <code className="bg-white px-1 rounded">Key:Value|Key:Value</code>, every key once. <code className="bg-white px-1 rounded">Size:M|Color:Red</code> and <code className="bg-white px-1 rounded">color:red|size:m</code> count as the same variant.</li>
+                                <li>If no row is valid, the product is not created at all (no category either) and you can import it again after fixing the file.</li>
+                                <li>The product's details (name, category, description, cost_price, barcode, status) come from its first row; a later row that differs is listed under Issues.</li>
+                            </ul>
+                        </div>
+                        <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
+                            <p className="text-xs font-semibold text-gray-700 mb-1">Numbers, limits and status:</p>
+                            <ul className="text-xs text-gray-600 space-y-1 list-disc pl-4">
+                                <li>Write numbers with digits, optionally with comma separators: <code className="bg-white px-1 rounded">1200</code>, <code className="bg-white px-1 rounded">1,200</code>, <code className="bg-white px-1 rounded">1,00,000</code>, <code className="bg-white px-1 rounded">1,499.50</code>. No minus signs, currency symbols (<code className="bg-white px-1 rounded">₹</code>, <code className="bg-white px-1 rounded">Rs</code>) or spaces. Prices with more than 2 decimals are rounded.</li>
+                                <li>Stock and low-stock values are whole numbers: <code className="bg-white px-1 rounded">5</code>, not <code className="bg-white px-1 rounded">5.0</code> or <code className="bg-white px-1 rounded">5.7</code>.</li>
+                                <li>An invalid number is imported as blank (stock as 0) and listed under Issues; the product is still imported. An invalid <code className="bg-white px-1 rounded">variant_price</code> skips that variant instead.</li>
+                                <li>An invalid <code className="bg-white px-1 rounded">selling_price</code> on a simple product imports it as <strong>Draft</strong> with no selling price. Enter a valid selling price and make the product Active before selling it.</li>
+                                <li><code className="bg-white px-1 rounded">sku</code> and <code className="bg-white px-1 rounded">variant_sku</code>: at most 100 characters (longer ones are skipped). Barcodes: at most 100 characters (longer ones are left out). <code className="bg-white px-1 rounded">name</code> and <code className="bg-white px-1 rounded">category</code>: at most 255 characters. Nothing is ever cut short.</li>
+                                <li><code className="bg-white px-1 rounded">status</code> is <code className="bg-white px-1 rounded">active</code> or <code className="bg-white px-1 rounded">draft</code> in any letter case (blank = active); any other value skips the product.</li>
+                            </ul>
+                        </div>
+                        <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
+                            <p className="text-xs font-semibold text-gray-700 mb-1">File format:</p>
+                            <ul className="text-xs text-gray-600 space-y-1 list-disc pl-4">
+                                <li>Save as <strong>CSV UTF-8 (Comma delimited)</strong>. Files that use semicolons (;) between columns, or are not UTF-8, are refused.</li>
+                                <li>Each column may appear only once. Columns the import doesn't know are ignored and listed under Issues.</li>
+                                <li>Keep every value inside the header's columns, and put quotes around values that contain commas or line breaks. A row with extra values, or with an unclosed quote, is skipped.</li>
+                            </ul>
+                        </div>
+                        <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
+                            <p className="text-xs font-semibold text-gray-700 mb-1">GST and prices:</p>
+                            <ul className="text-xs text-gray-600 space-y-1 list-disc pl-4">
+                                <li>
+                                    <code className="bg-white px-1 rounded">tax_rate</code> is the product's GST %, 0–100, decimals allowed. <code className="bg-white px-1 rounded">18</code>, <code className="bg-white px-1 rounded">18%</code> and <code className="bg-white px-1 rounded">18 %</code> all mean 18%; <code className="bg-white px-1 rounded">.5</code> or <code className="bg-white px-1 rounded">0.5</code> means 0.5%; <code className="bg-white px-1 rounded">0.18</code> means 0.18% (not 18%). Blank (or no <code className="bg-white px-1 rounded">tax_rate</code> column) = 0%.
+                                </li>
+                                <li>
+                                    Every row of a variable product must have the same <code className="bg-white px-1 rounded">tax_rate</code> (blank counts as 0%); otherwise the whole product is skipped. All its variants use that rate.
+                                </li>
+                                <li>
+                                    An invalid <code className="bg-white px-1 rounded">tax_rate</code> (e.g. <code className="bg-white px-1 rounded">abc</code>, <code className="bg-white px-1 rounded">150</code>, <code className="bg-white px-1 rounded">-5</code>, <code className="bg-white px-1 rounded">1e1</code>, <code className="bg-white px-1 rounded">5,5</code>) imports the product with 0% GST and is listed under Issues.
+                                </li>
+                                <li>
+                                    <code className="bg-white px-1 rounded">cost_price</code> and <code className="bg-white px-1 rounded">variant_cost</code> are excluding GST.
+                                </li>
+                                <li>
+                                    <code className="bg-white px-1 rounded">selling_price</code> and <code className="bg-white px-1 rounded">variant_price</code> are saved exactly as entered. Whether they include GST is decided when you sell, by the store's <strong>Prices include tax</strong> setting.
+                                </li>
+                            </ul>
                         </div>
                         <div className="rounded-lg bg-gray-50 border border-gray-200 p-3">
                             <p className="text-xs font-semibold text-gray-700 mb-1">Duplicate SKUs:</p>

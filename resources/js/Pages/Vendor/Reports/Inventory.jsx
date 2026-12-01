@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SkuTag from '@/Components/SkuTag';
 import { Head, Link } from '@inertiajs/react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import { useStorePath } from '@/lib/storePath';
@@ -145,7 +146,7 @@ export default function InventoryReport({
                                         return (
                                             <tr key={product.id} className="hover:bg-gray-50 transition-colors">
                                                 <td className="px-6 py-3.5 whitespace-nowrap">
-                                                    <p className="text-sm font-medium text-gray-900">{product.name}</p>
+                                                    <p className="text-sm font-medium text-gray-900">{product.name}<SkuTag sku={product.sku} /></p>
                                                     {product.type && (
                                                         <p className="text-xs text-gray-400 capitalize">{product.type}</p>
                                                     )}
@@ -223,7 +224,7 @@ export default function InventoryReport({
                                         return (
                                             <tr key={product.id} className="hover:bg-gray-50 transition-colors">
                                                 <td className="px-6 py-3.5 whitespace-nowrap">
-                                                    <p className="text-sm font-medium text-gray-900">{product.name}</p>
+                                                    <p className="text-sm font-medium text-gray-900">{product.name}<SkuTag sku={product.sku} /></p>
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-sm text-gray-600">
                                                     {product.category || '—'}

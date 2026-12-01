@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SkuTag from '@/Components/SkuTag';
 import { Head, router } from '@inertiajs/react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import { useStorePath } from '@/lib/storePath';
@@ -264,7 +265,7 @@ function MarginTab({ margin, period, dateRange, exportUrl }) {
                                 <tbody className="divide-y divide-gray-100 bg-white">
                                     {margin.top_products.map((p, i) => (
                                         <tr key={i} className="hover:bg-gray-50">
-                                            <td className="px-4 py-3 text-sm font-medium text-gray-900">{p.name}</td>
+                                            <td className="px-4 py-3 text-sm font-medium text-gray-900">{p.name}<SkuTag sku={p.sku} /></td>
                                             <td className="px-4 py-3 text-sm text-gray-600 text-right">{p.qty}</td>
                                             <td className="px-4 py-3 text-sm text-gray-900 text-right whitespace-nowrap">{formatCurrency(p.revenue)}</td>
                                             <td className="px-4 py-3 text-sm font-semibold text-emerald-600 text-right whitespace-nowrap">{formatCurrency(p.margin)}</td>
@@ -296,7 +297,7 @@ function MarginTab({ margin, period, dateRange, exportUrl }) {
                                 <tbody className="divide-y divide-gray-100 bg-white">
                                     {margin.bottom_products.map((p, i) => (
                                         <tr key={i} className="hover:bg-gray-50">
-                                            <td className="px-4 py-3 text-sm font-medium text-gray-900">{p.name}</td>
+                                            <td className="px-4 py-3 text-sm font-medium text-gray-900">{p.name}<SkuTag sku={p.sku} /></td>
                                             <td className="px-4 py-3 text-sm text-gray-600 text-right">{p.qty}</td>
                                             <td className="px-4 py-3 text-sm text-gray-900 text-right whitespace-nowrap">{formatCurrency(p.revenue)}</td>
                                             <td className={`px-4 py-3 text-sm font-semibold text-right whitespace-nowrap ${Number(p.margin) < 0 ? 'text-red-600' : 'text-gray-900'}`}>

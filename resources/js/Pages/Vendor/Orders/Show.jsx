@@ -1,12 +1,14 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
+import SkuTag from '@/Components/SkuTag';
 import { useStorePath, useCan } from '@/lib/storePath';
 import { waLink, normalizePhone } from '@/lib/whatsapp';
 import Card, { CardHeader } from '@/Components/Card';
 import Badge from '@/Components/Badge';
 import Button from '@/Components/Button';
 import Modal from '@/Components/Modal';
+import { statusOptions, statusChangeConfirmation } from '@/lib/orderStatus';
 import {
     MessageCircle, Star, ExternalLink, Phone, User,
     FileText, ChevronDown, Download, Send, ArrowLeft, CheckCircle, Pencil, Trash2,
@@ -18,11 +20,15 @@ const formatCurrency = (v) => '₹' + Number(v || 0).toLocaleString('en-IN', { m
 const capitalize = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
 const cleanPhone = normalizePhone;
 
-export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [] }) {
+export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null }) {
     const url = useStorePath();
     const can = useCan();
     const [showReviewModal, setShowReviewModal] = useState(false);
     const [showInvoicePanel, setShowInvoicePanel] = useState(false);
+    // M5: the status picked in the dropdown, waiting for the confirmation box (nothing is saved before Confirm)
+    const [pendingStatus, setPendingStatus] = useState(null);
+    // C2: the order keeps showing a deleted customer, but their review / coupon actions are hidden
+    const customerDeleted = !!order.customer?.deleted_at;
 
     const handleDelete = () => {
         if (!window.confirm(`Delete order #${order.order_number}? This will revert stock and release any coupon. This cannot be undone.`)) return;
@@ -153,17 +159,44 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     };
 
     // ---- Status updates ----
+    // M3: each change also sends the version of the order this page shows (the same props as the shown status, payment and
+    // notes): refused if someone changed the order since; the page then shows the latest order and its version
+    // M5: a new status is only saved after the confirmation box (the dropdown keeps showing the saved status meanwhile);
+    // the payment dropdown below still saves at once (user decision)
     const handleStatusChange = (newStatus) => {
+        if (newStatus === order.status) return;
+        setPendingStatus(newStatus);
+    };
+
+    const confirmStatusChange = () => {
+        const newStatus = pendingStatus;
+        if (!newStatus) return; // a second click while the box fades out
+        setPendingStatus(null);
         router.patch(url(`/orders/${order.id}/quick`), {
             status: newStatus, payment_status: order.payment_status,
             payment_method: order.payment_method, notes: order.notes,
+            order_version: orderVersion,
         }, { preserveState: true });
     };
+
+    const statusConfirmation = pendingStatus ? statusChangeConfirmation({
+        orderNumber: order.order_number,
+        from: order.status,
+        to: pendingStatus,
+        itemCount: (order.items ?? []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
+        couponCode: order.coupon_code ?? '',
+        paymentStatus: order.payment_status,
+    }) : null;
+    // keeps the box's text while it fades out after Confirm / Cancel
+    const lastStatusConfirmation = useRef(null);
+    if (statusConfirmation) lastStatusConfirmation.current = { ...statusConfirmation, to: pendingStatus };
+    const shownStatusConfirmation = lastStatusConfirmation.current;
 
     const handlePaymentStatusChange = (val) => {
         router.patch(url(`/orders/${order.id}/quick`), {
             status: order.status, payment_status: val,
             payment_method: order.payment_method, notes: order.notes,
+            order_version: orderVersion,
         }, { preserveState: true });
     };
 
@@ -189,10 +222,10 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                     <div className="relative">
                         <select value={order.status} onChange={(e) => handleStatusChange(e.target.value)}
                             className="appearance-none rounded-lg border border-gray-300 bg-white pl-3 pr-8 py-2.5 text-sm font-medium text-gray-700 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition cursor-pointer">
-                            <option value="draft">Draft</option>
-                            <option value="confirmed">Confirmed</option>
-                            <option value="delivered">Delivered</option>
-                            <option value="cancelled">Cancelled</option>
+                            {/* M5: statuses this order can't change to are greyed out (not hidden) */}
+                            {statusOptions(allowedStatuses).map((option) => (
+                                <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
+                            ))}
                         </select>
                         <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                     </div>
@@ -289,7 +322,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                 </Card>
 
                 {/* ── Review Reminder ── */}
-                {order.status === 'delivered' && settings.google_review_link && !order.customer?.reviewed_at && (
+                {order.status === 'delivered' && settings.google_review_link && !order.customer?.reviewed_at && !customerDeleted && (
                     <Card className="border-amber-200 bg-amber-50/40">
                         <div className="flex items-start gap-4">
                             <div className="flex-shrink-0 h-10 w-10 rounded-full bg-amber-100 flex items-center justify-center">
@@ -319,7 +352,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                 )}
 
                 {/* ── Active Coupons for Customer (for FUTURE orders) ── */}
-                {activeCoupons.length > 0 && (
+                {activeCoupons.length > 0 && !customerDeleted && (
                     <Card>
                         <CardHeader
                             title="Coupons issued to this customer"
@@ -408,7 +441,10 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                             <User className="h-5 w-5 text-primary-500" />
                         </div>
                         <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold text-gray-900">{order.customer?.name || '—'}</p>
+                            <p className="text-sm font-semibold text-gray-900">
+                                {order.customer?.name || '—'}
+                                {customerDeleted && <Badge color="gray" className="ml-2">Deleted customer</Badge>}
+                            </p>
                             {order.customer?.whatsapp && (
                                 <div className="mt-1 flex items-center gap-2">
                                     <Phone className="h-3.5 w-3.5 text-gray-400" />
@@ -443,8 +479,8 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                 {(order.items || []).map((item) => (
                                     <tr key={item.id} className="hover:bg-gray-50 transition-colors">
                                         <td className="px-6 py-3.5">
-                                            <p className="text-sm font-medium text-gray-900">{item.product?.name || '—'}</p>
-                                            {variantLabel(item) && <p className="text-xs text-gray-400 mt-0.5">{variantLabel(item)}</p>}
+                                            <p className="text-sm font-medium text-gray-900">{item.product?.name || '—'}<SkuTag sku={item.product?.sku} /></p>
+                                            {variantLabel(item) && <p className="text-xs text-gray-400 mt-0.5">{variantLabel(item)}<SkuTag sku={item.variant?.sku} /></p>}
                                         </td>
                                         <td className="px-6 py-3.5 text-right text-sm text-gray-700">{item.qty}</td>
                                         <td className="px-6 py-3.5 text-right text-sm text-gray-700">{formatCurrency(item.unit_price)}</td>
@@ -521,6 +557,21 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                     <button type="button" onClick={() => setShowReviewModal(false)} className="w-full rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-500 hover:bg-gray-50 transition">
                         Not now
                     </button>
+                </div>
+            </Modal>
+
+            {/* ── M5: confirm a change of status (what it will do); nothing is saved until Confirm ── */}
+            <Modal show={pendingStatus !== null} onClose={() => setPendingStatus(null)} title={shownStatusConfirmation?.title ?? ''} maxWidth="md">
+                <div className="space-y-4 pt-1">
+                    <ul className="list-disc space-y-1.5 pl-5 text-sm text-gray-700">
+                        {(shownStatusConfirmation?.effects ?? []).map((effect) => <li key={effect}>{effect}</li>)}
+                    </ul>
+                    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <Button type="button" variant="outline" onClick={() => setPendingStatus(null)}>{shownStatusConfirmation?.cancelLabel}</Button>
+                        <Button type="button" variant={shownStatusConfirmation?.to === 'cancelled' ? 'danger' : 'primary'} onClick={confirmStatusChange}>
+                            {shownStatusConfirmation?.confirmLabel}
+                        </Button>
+                    </div>
                 </div>
             </Modal>
         </VendorLayout>

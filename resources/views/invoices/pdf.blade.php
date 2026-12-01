@@ -86,8 +86,11 @@
                 <td>{{ $i + 1 }}</td>
                 <td>
                     {{ $item->product->name }}
+                    @if($item->product->sku)
+                        <small style="color: #999;">(SKU: {{ $item->product->sku }})</small>
+                    @endif
                     @if($item->variant)
-                        <br><small style="color: #999;">{{ collect($item->variant->attributes)->map(fn($v, $k) => "$k: $v")->implode(', ') }}</small>
+                        <br><small style="color: #999;">{{ collect($item->variant->attributes)->map(fn($v, $k) => "$k: $v")->implode(', ') }}@if($item->variant->sku) (SKU: {{ $item->variant->sku }})@endif</small>
                     @endif
                 </td>
                 <td class="text-right">{{ $item->qty }}</td>

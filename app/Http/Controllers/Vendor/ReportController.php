@@ -35,6 +35,18 @@ class ReportController extends Controller
             . 'ELSE 1 END)';
     }
 
+    /**
+     * SQL expression for an order item's unit cost: the cost snapshot saved on
+     * the line when it was ordered, falling back to the CURRENT variant / product
+     * cost for older lines saved before snapshots existed (unit_cost NULL).
+     * NULL when no cost is known at all. Requires the query to (left) join
+     * `products` and `product_variants`.
+     */
+    private function unitCostSql(): string
+    {
+        return 'COALESCE(order_items.unit_cost, product_variants.cost_price, products.cost_price)';
+    }
+
     public function inventory(Request $request, Store $store)
     {
         $storeId = $store->id;
@@ -46,6 +58,7 @@ class ReportController extends Controller
             ->map(fn ($p) => [
                 'id' => $p->id,
                 'name' => $p->name,
+                'sku' => $p->sku,
                 'type' => $p->type,
                 'category' => $p->category?->name,
                 'stock_qty' => $p->getTotalStock(),
@@ -55,6 +68,7 @@ class ReportController extends Controller
                 'variants' => $p->type === 'variable' ? $p->variants->map(fn ($v) => [
                     'id' => $v->id,
                     'attributes' => $v->attributes,
+                    'sku' => $v->sku,
                     'stock_qty' => $v->stock_qty,
                     'low_stock_threshold' => $v->low_stock_threshold,
                 ]) : null,
@@ -75,6 +89,7 @@ class ReportController extends Controller
                 return [
                     'id' => $p->id,
                     'name' => $p->name,
+                    'sku' => $p->sku,
                     'category' => $p->category?->name,
                     'stock_qty' => $p->getTotalStock(),
                     'last_ordered' => $lastOrdered ? $lastOrdered->created_at->format('Y-m-d') : null,
@@ -106,11 +121,12 @@ class ReportController extends Controller
         $totalOrders = (clone $orders)->count();
         $avgOrderValue = $totalOrders > 0 ? $totalRevenue / $totalOrders : 0;
 
-        $newCustomers = Customer::where('store_id', $storeId)
+        // C2: deleted customers still count for the period they belong to, so past figures never change
+        $newCustomers = Customer::withTrashed()->where('store_id', $storeId)
             ->whereBetween('created_at', [$startDate, $endDate])
             ->count();
 
-        $repeatCustomers = Customer::where('store_id', $storeId)
+        $repeatCustomers = Customer::withTrashed()->where('store_id', $storeId)
             ->whereHas('orders', function ($q) use ($startDate, $endDate) {
                 $q->whereIn('status', ['confirmed', 'delivered'])
                   ->whereBetween('order_date', [$startDate, $endDate]);
@@ -125,11 +141,12 @@ class ReportController extends Controller
 
         $topProducts = OrderItem::where('order_items.store_id', $storeId)
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereNull('orders.deleted_at') // M4: deleted orders are left out (a join skips the model's soft-delete scope)
             ->whereIn('orders.status', ['confirmed', 'delivered'])
             ->whereBetween('orders.order_date', [$startDate, $endDate])
             ->join('products', 'products.id', '=', 'order_items.product_id')
-            ->select('products.name', DB::raw('SUM(' . $this->netLineRevenueSql() . ') as revenue'), DB::raw('SUM(order_items.qty) as qty'))
-            ->groupBy('products.id', 'products.name')
+            ->select('products.id', 'products.name', 'products.sku', DB::raw('SUM(' . $this->netLineRevenueSql() . ') as revenue'), DB::raw('SUM(order_items.qty) as qty'))
+            ->groupBy('products.id', 'products.name', 'products.sku') // grouped by product id; name / SKU are labels
             ->orderByDesc('revenue')
             ->limit(10)
             ->get();
@@ -159,6 +176,7 @@ class ReportController extends Controller
         // Sales by category — sum line totals grouped by product category
         $salesByCategory = OrderItem::where('order_items.store_id', $storeId)
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereNull('orders.deleted_at') // M4: deleted orders are left out (a join skips the model's soft-delete scope)
             ->whereIn('orders.status', ['confirmed', 'delivered'])
             ->whereBetween('orders.order_date', [$startDate, $endDate])
             ->join('products', 'products.id', '=', 'order_items.product_id')
@@ -325,9 +343,10 @@ class ReportController extends Controller
         $prevStart = $prevEnd->copy()->subDays($rangeDays - 1)->startOfDay();
 
         // ==== TAB 1: Margin (orders × products) ====
-        // Per line item: revenue = line_total, cost = qty * (variant.cost_price ?? product.cost_price)
+        // Per line item: revenue = line_total, cost = qty * (saved cost snapshot ?? variant.cost_price ?? product.cost_price)
         $marginRows = OrderItem::where('order_items.store_id', $storeId)
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereNull('orders.deleted_at') // M4: deleted orders are left out (a join skips the model's soft-delete scope)
             ->whereIn('orders.status', ['confirmed', 'delivered'])
             ->whereBetween('orders.order_date', [$startDate, $endDate])
             ->join('products', 'products.id', '=', 'order_items.product_id')
@@ -337,11 +356,12 @@ class ReportController extends Controller
                 'order_items.id',
                 'products.id as product_id',
                 'products.name as product_name',
+                'products.sku as product_sku',
                 DB::raw('COALESCE(categories.name, "Uncategorised") as category_name'),
                 'order_items.qty',
                 DB::raw($this->netLineRevenueSql() . ' as revenue'),
-                DB::raw('order_items.qty * COALESCE(product_variants.cost_price, products.cost_price, 0) as cost'),
-                DB::raw('CASE WHEN COALESCE(product_variants.cost_price, products.cost_price) IS NULL THEN 1 ELSE 0 END as missing_cost'),
+                DB::raw('order_items.qty * COALESCE(' . $this->unitCostSql() . ', 0) as cost'),
+                DB::raw('CASE WHEN ' . $this->unitCostSql() . ' IS NULL THEN 1 ELSE 0 END as missing_cost'),
             )
             ->get();
 
@@ -358,6 +378,7 @@ class ReportController extends Controller
             return [
                 'product_id' => $rows->first()->product_id,
                 'name' => $rows->first()->product_name,
+                'sku' => $rows->first()->product_sku,
                 'qty' => (int) $rows->sum('qty'),
                 'revenue' => round($rev, 2),
                 'cost' => round($cost, 2),
@@ -385,6 +406,7 @@ class ReportController extends Controller
         // Daily margin trend
         $dailyMargin = OrderItem::where('order_items.store_id', $storeId)
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereNull('orders.deleted_at') // M4: deleted orders are left out (a join skips the model's soft-delete scope)
             ->whereIn('orders.status', ['confirmed', 'delivered'])
             ->whereBetween('orders.order_date', [$startDate, $endDate])
             ->leftJoin('products', 'products.id', '=', 'order_items.product_id')
@@ -392,7 +414,7 @@ class ReportController extends Controller
             ->select(
                 DB::raw('DATE(orders.order_date) as date'),
                 DB::raw('SUM(' . $this->netLineRevenueSql() . ') as revenue'),
-                DB::raw('SUM(order_items.qty * COALESCE(product_variants.cost_price, products.cost_price, 0)) as cost'),
+                DB::raw('SUM(order_items.qty * COALESCE(' . $this->unitCostSql() . ', 0)) as cost'),
             )
             ->groupBy('date')
             ->orderBy('date')
@@ -522,9 +544,9 @@ class ReportController extends Controller
             $products = Product::where('store_id', $storeId)->where('status', 'active')->with('category')->get();
             return response()->streamDownload(function () use ($products) {
                 $h = fopen('php://output', 'w');
-                fputcsv($h, ['Product', 'Category', 'Type', 'Stock', 'Low Stock Threshold', 'Status']);
+                fputcsv($h, ['Product', 'SKU', 'Category', 'Type', 'Stock', 'Low Stock Threshold', 'Status']);
                 foreach ($products as $p) {
-                    fputcsv($h, [$p->name, $p->category?->name, $p->type, $p->getTotalStock(), $p->low_stock_threshold, $p->getStockStatus()]);
+                    fputcsv($h, [$p->name, $p->sku, $p->category?->name, $p->type, $p->getTotalStock(), $p->low_stock_threshold, $p->getStockStatus()]);
                 }
                 fclose($h);
             }, 'inventory-' . date('Y-m-d') . '.csv');
@@ -564,6 +586,7 @@ class ReportController extends Controller
             [$startDate, $endDate] = $this->getDateRange($request->input('period', 'this_month'), $request);
             $rows = OrderItem::where('order_items.store_id', $storeId)
                 ->join('orders', 'orders.id', '=', 'order_items.order_id')
+                ->whereNull('orders.deleted_at') // M4: deleted orders are left out (a join skips the model's soft-delete scope)
                 ->whereIn('orders.status', ['confirmed', 'delivered'])
                 ->whereBetween('orders.order_date', [$startDate, $endDate])
                 ->join('products', 'products.id', '=', 'order_items.product_id')
@@ -571,22 +594,23 @@ class ReportController extends Controller
                 ->leftJoin('categories', 'categories.id', '=', 'products.category_id')
                 ->select(
                     'products.name as product_name',
+                    'products.sku as product_sku',
                     DB::raw('COALESCE(categories.name, "Uncategorised") as category_name'),
                     'order_items.qty',
                     DB::raw($this->netLineRevenueSql() . ' as revenue'),
-                    DB::raw('order_items.qty * COALESCE(product_variants.cost_price, products.cost_price, 0) as cost'),
+                    DB::raw('order_items.qty * COALESCE(' . $this->unitCostSql() . ', 0) as cost'),
                 )
                 ->get();
 
             return response()->streamDownload(function () use ($rows) {
                 $h = fopen('php://output', 'w');
-                fputcsv($h, ['Product', 'Category', 'Qty', 'Revenue', 'Cost', 'Margin', 'Margin %']);
+                fputcsv($h, ['Product', 'SKU', 'Category', 'Qty', 'Revenue', 'Cost', 'Margin', 'Margin %']);
                 foreach ($rows as $r) {
                     $rev = (float) $r->revenue;
                     $cost = (float) $r->cost;
                     $margin = $rev - $cost;
                     $pct = $rev > 0 ? round(($margin / $rev) * 100, 1) : 0;
-                    fputcsv($h, [$r->product_name, $r->category_name, $r->qty, number_format($rev, 2, '.', ''), number_format($cost, 2, '.', ''), number_format($margin, 2, '.', ''), $pct]);
+                    fputcsv($h, [$r->product_name, $r->product_sku, $r->category_name, $r->qty, number_format($rev, 2, '.', ''), number_format($cost, 2, '.', ''), number_format($margin, 2, '.', ''), $pct]);
                 }
                 fclose($h);
             }, 'margin-' . date('Y-m-d') . '.csv');

@@ -1,58 +1,193 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Dukaandar
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Dukaandar is a multi-store shop management app. It covers products and variants (with images, SKUs and barcodes), stock and stock history, purchases, customers, orders and invoices, coupons, team members and reports.
 
-## About Laravel
+It is built with Laravel 13, Inertia.js v3, React 19, Tailwind CSS 4 and Vite 8.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+---
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## 1. Requirements
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+| Component | Requirement |
+|---|---|
+| **PHP** | **8.4 or newer.** The locked Symfony 8 packages need it. |
+| **PHP extensions** | Required: `ctype`, `dom`, `fileinfo`, `filter`, `hash`, `iconv`, `json`, `libxml`, `mbstring`, `openssl`, `pcre`, `pdo_mysql`, `session`, `tokenizer`. Recommended: `gd` with JPEG, PNG and WebP support, for product image thumbnails. Optional: `exif`. |
+| **Database** | **MySQL 8.0.13 or newer** with the **InnoDB** engine and **utf8mb4**. **MariaDB (any version), MySQL 5.7 and SQLite are NOT supported**, because the migrations use MySQL-only SQL and an index feature added in MySQL 8.0.13. |
+| **Composer** | 2.x |
+| **Node.js / npm** | **Node 20.19+ or 22.12+**, as Vite 8 requires; **Node 24 LTS is recommended**. Node is only needed to build the frontend. Servers do not need it, because the built files in `public/build` are committed. |
+| **Web server** | Apache (the `public/.htaccess` file is included) or nginx. The document root must be the `public/` folder. The app must be served from the **domain root** (e.g. `https://shop.example.com/`), not from a sub-folder. |
+| **PHP upload limits** | `upload_max_filesize` at least `2M` and `post_max_size` at least `8M`. A product save can upload up to 5 images, 2 MB each and 6 MB in total. With nginx, also set `client_max_body_size 8m;` or more. |
 
-## Learning Laravel
+> **WampServer note:** WampServer ships MySQL *and* MariaDB. Make sure Dukaandar uses **MySQL 8.0.13+**, and keep `DB_ENGINE=InnoDB` in `.env`: WampServer's MySQL creates MyISAM tables by default.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+---
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## 2. Local setup for new developers
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+### 2.1 Get the code and install dependencies
 
 ```bash
-composer require laravel/boost --dev
+git clone https://github.com/orbitwebtech/dukaandar.git
+cd dukaandar
 
-php artisan boost:install
+composer install
+npm install          # .npmrc sets ignore-scripts=true
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+### 2.2 Environment file
 
-## Contributing
+```bash
+cp .env.example .env         # Windows (cmd): copy .env.example .env
+php artisan key:generate
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+Open `.env` and set at least:
 
-## Code of Conduct
+| Key | Value |
+|---|---|
+| `APP_URL` | The URL you open the app with, e.g. `http://127.0.0.1:8000` or `http://dukaandar.test` |
+| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | Your MySQL server and database |
+| `DB_ENGINE` | Keep `InnoDB`. Never leave it empty (`DB_ENGINE=` breaks table creation). |
+| `MAIL_*` | `MAIL_MAILER=log` writes emails to `storage/logs/laravel.log`. New accounts must verify their email address, so configure real SMTP settings anywhere real users sign up. |
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Never commit `.env`. `.gitignore` excludes `.env` and every `.env.*` file, except `.env.example`.
 
-## Security Vulnerabilities
+### 2.3 Create the database and run the migrations
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Create an empty database:
 
-## License
+```sql
+CREATE DATABASE dukaandar CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Then:
+
+```bash
+php artisan migrate
+```
+
+Optional demo data (**local development only, never on a real store**):
+
+```bash
+php artisan db:seed
+```
+
+The seeder creates demo stores, products, customers and orders. It also creates these logins, all with the password `password`:
+
+| Email | Role |
+|---|---|
+| `admin@dukaandar.in` | Super admin |
+| `owner@dukaandar.in` | Organization owner |
+| `manager@dukaandar.in` | Store manager |
+| `employee@dukaandar.in` | Store employee |
+
+### 2.4 Storage link (product images and logos)
+
+```bash
+php artisan storage:link
+```
+
+This creates `public/storage`, which points to `storage/app/public`. Without it, product images and store logos do not display. `storage/app/public` must be writable by PHP.
+
+### 2.5 Frontend
+
+The production build in `public/build` is committed, so the app works without building. While working on the frontend:
+
+```bash
+npm run dev      # Vite dev server with hot reload (creates public/hot)
+npm run build    # production build into public/build
+```
+
+- While `public/hot` exists, Laravel loads scripts from the Vite dev server. Stop `npm run dev` (it removes `public/hot`; delete it by hand if it stays) before testing the production build.
+- **After changing anything in `resources/js` or `resources/css`, run `npm run build` and commit `public/build`.** That includes new and deleted files, so use `git add -A`.
+
+### 2.6 Run the app
+
+```bash
+php artisan serve        # http://127.0.0.1:8000
+```
+
+Or point an Apache/WampServer virtual host at the `public/` folder.
+
+`composer run dev` starts the PHP server, the queue listener, the log viewer and Vite together.
+
+**Shortcut for a fresh clone:** `composer run setup` runs `composer install`, copies `.env.example` to `.env` (only if `.env` does not exist yet), generates the app key, runs the migrations, then `npm install` and `npm run build`. It migrates straight away, so **create the database and your `.env` with the right `DB_*` values first**.
+
+### 2.7 Tests
+
+```bash
+composer test                        # or: php artisan test
+node --test "tests/js/*.test.mjs"    # JavaScript tests
+```
+
+- The PHP tests always use an **in-memory SQLite** database, never your MySQL database. They need the `pdo_sqlite`, `gd` (JPEG, PNG, WebP and GIF) and `exif` extensions.
+- `tests/Feature/ExampleTest` is a known failure: it expects `/` to return 200, but `/` redirects to the login page (302).
+- `tests/js/purchaseExpenseQty.test.mjs` needs Node 22.15 or newer.
+
+---
+
+## 3. Production notes
+
+- `.env`: `APP_ENV=production`, `APP_DEBUG=false`, the real `APP_URL`, `DB_ENGINE=InnoDB`, and real `MAIL_*` settings.
+- Sessions, cache and the queue use the database; their tables are created by the migrations. No queue worker, scheduler or cron job is needed.
+- Uploaded files live in `storage/app/public`. They are not in Git, so back them up with the database.
+- Never copy `public/hot` to a server. If it exists there, every page loads scripts from a dev server and shows a blank page.
+- Never deploy by copying a zip of a developer's working folder; deploy from Git.
+
+---
+
+## 4. Deploying and upgrading: important precautions
+
+This release adds **database migrations `000031` to `000043`**: purchase line items, product archive, SKU uniqueness, stock history, customer and order soft deletes, and optional expense quantity. Follow these steps on every existing installation.
+
+### 4.1 Before the upgrade
+
+1. **Check the server:** `SELECT VERSION();` must show **MySQL 8.0.13 or newer** (not MariaDB).
+2. **Check that every table is InnoDB.** This must return no rows:
+   ```sql
+   SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND ENGINE <> 'InnoDB';
+   ```
+3. **Check for duplicate or blank SKUs.** Migration `000036` refuses to run if any store has a blank SKU, or the same SKU twice. It compares products and variants together, ignoring case and surrounding spaces. It changes nothing when it refuses, but the upgrade stops there. This must return no rows:
+   ```sql
+   SELECT store_id, TRIM(sku) AS sku_key, COUNT(*) AS uses
+   FROM (SELECT store_id, sku FROM products WHERE sku IS NOT NULL
+         UNION ALL
+         SELECT store_id, sku FROM product_variants WHERE sku IS NOT NULL) AS s
+   GROUP BY store_id, TRIM(sku)
+   HAVING COUNT(*) > 1 OR sku_key = '';
+   ```
+4. **Rehearse.** Restore a copy of the production database on the same MySQL version and run the upgrade there first.
+5. **Tell the store users** about behaviour changes:
+   - Orders in **Confirmed** status now reserve their stock.
+   - Employee and sales roles no longer see the Coupons list.
+   - Open browser tabs must be reloaded after the update.
+
+### 4.2 Upgrade steps (in this order)
+
+```bash
+php artisan down                                  # maintenance mode: nobody may use the app during the upgrade
+# full backup NOW: mysqldump --single-transaction --routines --triggers <db> > backup.sql
+# also copy storage/app/public and .env
+git pull --ff-only origin main
+composer install --no-dev --optimize-autoloader
+rm -f public/hot
+# make sure .env contains DB_ENGINE=InnoDB
+php artisan optimize:clear                        # BEFORE migrating, so DB_ENGINE is read
+php artisan migrate --force --step
+php artisan storage:link                          # only if public/storage is missing
+php artisan optimize
+# reload PHP-FPM / Apache (OPcache), then test through the maintenance secret URL
+php artisan up
+```
+
+- Keep the site in maintenance mode until **every** migration has run. The new code does not work on the old database, and stock changes made during the migrations would break the stock history.
+- If a migration stops, do not improvise:
+  - `000036` (SKUs) and `000039` (opening stock) can simply be re-run after fixing the reported data.
+  - For any other failure, restore the backup.
+
+### 4.3 Rolling back
+
+> ⚠️ **Do NOT use `php artisan migrate:rollback` for this release.**
+> Several of these migrations refuse to roll back once the app has been used. In some cases a rollback would drop the new purchase line data before stopping half-way.
+> **The only safe rollback is to restore the database backup together with the previous code version.** Never run the previous code against the upgraded database: deleted orders and customers would reappear, and stock could be restored twice.

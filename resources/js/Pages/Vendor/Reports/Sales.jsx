@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SkuTag from '@/Components/SkuTag';
 import { Head, router } from '@inertiajs/react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import { useStorePath } from '@/lib/storePath';
@@ -401,7 +402,7 @@ export default function SalesReport({
                                                 {index + 1}
                                             </td>
                                             <td className="px-4 py-3 text-sm font-medium text-gray-900">
-                                                {product.name}
+                                                {product.name}<SkuTag sku={product.sku} />
                                             </td>
                                             <td className="px-4 py-3 text-sm font-semibold text-gray-900 text-right whitespace-nowrap">
                                                 {formatCurrency(product.revenue)}

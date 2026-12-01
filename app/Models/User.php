@@ -80,10 +80,21 @@ class User extends Authenticatable implements MustVerifyEmail
         if ($this->isSuperAdmin()) return true;
         if ($this->isOwnerOf($store)) return true;
 
-        $membership = $this->membershipFor($store);
-        if (!$membership) return false;
+        return in_array($permission, $this->permissionsIn($store), true);
+    }
 
-        $perms = $membership->permissions ?? Permissions::defaultsFor($membership->role);
-        return in_array($permission, $perms, true);
+    /**
+     * Effective permissions in this store, resolved exactly as hasPermission() does: super admin / org owner = all;
+     * a member = their saved list, or their role's defaults when no list is saved (null). A saved empty list
+     * means no permissions. Shared with the frontend (auth.currentStore.permissions) for can().
+     */
+    public function permissionsIn(Store $store): array
+    {
+        if ($this->isSuperAdmin() || $this->isOwnerOf($store)) return Permissions::all();
+
+        $membership = $this->membershipFor($store);
+        if (!$membership) return [];
+
+        return array_values($membership->permissions ?? Permissions::defaultsFor($membership->role));
     }
 }

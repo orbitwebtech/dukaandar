@@ -8,6 +8,7 @@ use App\Http\Controllers\Auth\SelectStoreController;
 use App\Http\Controllers\Vendor\DashboardController;
 use App\Http\Controllers\Vendor\CustomerController;
 use App\Http\Controllers\Vendor\ProductController;
+use App\Http\Controllers\Vendor\ProductExportController;
 use App\Http\Controllers\Vendor\CategoryController;
 use App\Http\Controllers\Vendor\OrderController;
 use App\Http\Controllers\Vendor\CouponController;
@@ -92,13 +93,16 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
     // Customers
-    Route::get('/customers', [CustomerController::class, 'index'])->name('customers.index');
-    Route::get('/customers-export', [CustomerController::class, 'export'])->name('customers.export');
+    Route::get('/customers', [CustomerController::class, 'index'])
+        ->middleware('store.can:customers.read')->name('customers.index'); // F1
+    Route::get('/customers-export', [CustomerController::class, 'export'])
+        ->middleware('store.can:customers.read')->name('customers.export'); // F1
     Route::get('/customers/create', [CustomerController::class, 'create'])
         ->middleware('store.can:customers.create')->name('customers.create');
     Route::post('/customers', [CustomerController::class, 'store'])
         ->middleware('store.can:customers.create')->name('customers.store');
-    Route::get('/customers/{customer}', [CustomerController::class, 'show'])->name('customers.show');
+    Route::get('/customers/{customer}', [CustomerController::class, 'show'])
+        ->middleware('store.can:customers.read')->name('customers.show'); // F1
     Route::get('/customers/{customer}/edit', [CustomerController::class, 'edit'])
         ->middleware('store.can:customers.update')->name('customers.edit');
     Route::put('/customers/{customer}', [CustomerController::class, 'update'])
@@ -113,28 +117,36 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:customers.update')->name('customers.toggle-reviewed');
 
     // Products
-    Route::get('/products', [ProductController::class, 'index'])->name('products.index');
+    Route::get('/products', [ProductController::class, 'index'])
+        ->middleware('store.can:products.read')->name('products.index');
     Route::get('/products/import', [ProductController::class, 'showImport'])
         ->middleware('store.can:products.create')->name('products.import');
     Route::post('/products/import', [ProductController::class, 'bulkImport'])
         ->middleware('store.can:products.create')->name('products.import.run');
     Route::get('/products/sample-csv', [ProductController::class, 'sampleCsv'])
         ->middleware('store.can:products.create')->name('products.sample-csv');
+    Route::get('/products/export', [ProductExportController::class, 'export']) // P6: before /products/{product}
+        ->middleware(['store.can:products.read', 'store.can:products.create'])->name('products.export');
     Route::get('/products/lookup', [ProductController::class, 'lookup'])
         ->middleware('store.can:orders.create')->name('products.lookup');
     Route::get('/products/create', [ProductController::class, 'create'])
         ->middleware('store.can:products.create')->name('products.create');
     Route::post('/products', [ProductController::class, 'store'])
         ->middleware('store.can:products.create')->name('products.store');
-    Route::get('/products/{product}', [ProductController::class, 'show'])->name('products.show');
+    Route::get('/products/{product}', [ProductController::class, 'show'])->withTrashed() // archived products have a read-only page (P3)
+        ->middleware('store.can:products.read')->name('products.show');
     Route::get('/products/{product}/edit', [ProductController::class, 'edit'])
         ->middleware('store.can:products.update')->name('products.edit');
     Route::put('/products/{product}', [ProductController::class, 'update'])
         ->middleware('store.can:products.update')->name('products.update');
     Route::post('/products/{product}/duplicate', [ProductController::class, 'duplicate'])
         ->middleware('store.can:products.create')->name('products.duplicate');
-    Route::delete('/products/{product}', [ProductController::class, 'destroy'])
+    Route::delete('/products/{product}', [ProductController::class, 'destroy']) // = archive (D4)
         ->middleware('store.can:products.delete')->name('products.destroy');
+    Route::post('/products/{product}/restore', [ProductController::class, 'restore'])->withTrashed() // D5
+        ->middleware('store.can:products.delete')->name('products.restore');
+    Route::delete('/products/{product}/permanent', [ProductController::class, 'forceDestroy'])->withTrashed() // C4 / D9
+        ->middleware('store.can:products.delete')->name('products.force-destroy');
     Route::post('/products/{product}/adjust-stock', [ProductController::class, 'adjustStock'])
         ->middleware('store.can:products.update')->name('products.adjust-stock');
 
@@ -149,12 +161,14 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:categories.delete')->name('categories.destroy');
 
     // Orders
-    Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
+    Route::get('/orders', [OrderController::class, 'index'])
+        ->middleware('store.can:orders.read')->name('orders.index'); // F1 (Orders audit H5)
     Route::get('/orders/create', [OrderController::class, 'create'])
         ->middleware('store.can:orders.create')->name('orders.create');
     Route::post('/orders', [OrderController::class, 'store'])
         ->middleware('store.can:orders.create')->name('orders.store');
-    Route::get('/orders/{order}', [OrderController::class, 'show'])->name('orders.show');
+    Route::get('/orders/{order}', [OrderController::class, 'show'])
+        ->middleware('store.can:orders.read')->name('orders.show'); // F1 (Orders audit H5)
     Route::get('/orders/{order}/edit', [OrderController::class, 'edit'])
         ->middleware('store.can:orders.update')->name('orders.edit');
     Route::put('/orders/{order}', [OrderController::class, 'update'])
@@ -167,10 +181,12 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:orders.delete')->name('orders.destroy');
     Route::post('/orders/{order}/send-invoice', [OrderController::class, 'sendInvoice'])
         ->middleware('store.can:orders.update')->name('orders.send-invoice');
-    Route::get('/orders/{order}/invoice-pdf', [OrderController::class, 'invoicePdf'])->name('orders.invoice-pdf');
+    Route::get('/orders/{order}/invoice-pdf', [OrderController::class, 'invoicePdf'])
+        ->middleware('store.can:orders.read')->name('orders.invoice-pdf'); // F1 (Orders audit H5)
 
     // Coupons
-    Route::get('/coupons', [CouponController::class, 'index'])->name('coupons.index');
+    Route::get('/coupons', [CouponController::class, 'index'])
+        ->middleware('store.can:coupons.read')->name('coupons.index'); // F1
     Route::get('/coupons/create', [CouponController::class, 'create'])
         ->middleware('store.can:coupons.create')->name('coupons.create');
     Route::post('/coupons', [CouponController::class, 'store'])
@@ -193,6 +209,13 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:purchases.create')->name('purchases.create');
     Route::post('/purchases', [PurchaseController::class, 'store'])
         ->middleware('store.can:purchases.create')->name('purchases.store');
+    // Existing-product picker; permission (purchases.create OR purchases.update) is checked in the controller
+    Route::get('/purchases/product-search', [PurchaseController::class, 'productSearch'])
+        ->name('purchases.product-search');
+    Route::get('/purchases/product-name-match', [PurchaseController::class, 'productNameMatch'])
+        ->name('purchases.product-name-match');
+    Route::get('/purchases/{purchase}', [PurchaseController::class, 'show'])
+        ->middleware('store.can:purchases.read')->name('purchases.show');
     Route::get('/purchases/{purchase}/edit', [PurchaseController::class, 'edit'])
         ->middleware('store.can:purchases.update')->name('purchases.edit');
     Route::put('/purchases/{purchase}', [PurchaseController::class, 'update'])

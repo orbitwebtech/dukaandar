@@ -1,0 +1,968 @@
+{
+  "about": [
+    "Orders audit H1: discount limits, shared by tests/Feature/OrderDiscountLimitsTest.php (the server, on create and on edit) and tests/js/discountLimits.test.mjs (the order form).",
+    "A line discount may not exceed 100% or the line amount (qty x unit price); a manual order discount may not exceed 100% or the subtotal after line discounts. Money is compared in whole paise (2 decimals), percentages exactly.",
+    "accepted: the totals the server saves - generated from the server before H1 (valid orders are unchanged by H1) and equal to the form preview (orderTotals.js). rejected: the exact field errors; nothing is saved.",
+    "Each row is its own product with the given GST rate. prices_include_tax is the store setting the order is saved with.",
+    "H2 (2026-11-27): GST is charged on the amount after the order discount - shared across the lines by line total. The accepted totals of A6-A13 were updated to it (computed independently, then confirmed equal to the server and to the form preview)."
+  ],
+  "cases": [
+    {
+      "name": "A1 a line at exactly 100% beside a plain line",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 100,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 100,
+          "discount": 0,
+          "tax": 18,
+          "shipping": 0,
+          "total": 118,
+          "line_totals": [
+            0,
+            100
+          ],
+          "line_gst": [
+            0,
+            18
+          ]
+        }
+      }
+    },
+    {
+      "name": "A2 a flat line discount equal to the line amount",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 100,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 100,
+          "discount": 0,
+          "tax": 18,
+          "shipping": 0,
+          "total": 118,
+          "line_totals": [
+            0,
+            100
+          ],
+          "line_gst": [
+            0,
+            18
+          ]
+        }
+      }
+    },
+    {
+      "name": "A3 3 x 33.33 less a flat 99.99 (exact boundary)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.33,
+          "line_discount_type": "flat",
+          "line_discount_value": 99.99,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 100,
+          "discount": 0,
+          "tax": 18,
+          "shipping": 0,
+          "total": 118,
+          "line_totals": [
+            0,
+            100
+          ],
+          "line_gst": [
+            0,
+            18
+          ]
+        }
+      }
+    },
+    {
+      "name": "A4 3 x 33.30 less a flat 99.90 (the product is 99.89999999999999 in floating point)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.3,
+          "line_discount_type": "flat",
+          "line_discount_value": 99.9,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 50,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 5
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 50,
+          "discount": 0,
+          "tax": 2.5,
+          "shipping": 0,
+          "total": 52.5,
+          "line_totals": [
+            0,
+            50
+          ],
+          "line_gst": [
+            0,
+            2.5
+          ]
+        }
+      }
+    },
+    {
+      "name": "A5 a single line 3 x 33.30 less 99.90, with shipping (subtotal 0, never -0)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.3,
+          "line_discount_type": "flat",
+          "line_discount_value": 99.9,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 25,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 0,
+          "discount": 0,
+          "tax": 0,
+          "shipping": 25,
+          "total": 25,
+          "line_totals": [
+            0
+          ],
+          "line_gst": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A6 an order discount of exactly 100% with shipping (H2: nothing left to charge GST on; shipping still charged)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 100,
+      "shipping_cost": 10,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 200,
+          "discount": 200,
+          "tax": 0,
+          "shipping": 10,
+          "total": 10,
+          "line_totals": [
+            200
+          ],
+          "line_gst": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A7 an order discount of \"100.00\" percent",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": "100.00",
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 200,
+          "discount": 200,
+          "tax": 0,
+          "shipping": 0,
+          "total": 0,
+          "line_totals": [
+            200
+          ],
+          "line_gst": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A8 a flat order discount equal to the subtotal, with shipping",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 200,
+      "shipping_cost": 10,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 200,
+          "discount": 200,
+          "tax": 0,
+          "shipping": 10,
+          "total": 10,
+          "line_totals": [
+            200
+          ],
+          "line_gst": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A9 a flat order discount equal to a rounded subtotal (92.9907 shown as 92.99)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.33,
+          "line_discount_type": "percent",
+          "line_discount_value": 7,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 92.99,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 92.99,
+          "discount": 92.99,
+          "tax": 0,
+          "shipping": 0,
+          "total": 0,
+          "line_totals": [
+            92.99
+          ],
+          "line_gst": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A10 line discounts, then a flat order discount equal to the subtotal after them",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 50,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 0
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 250,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 250,
+          "discount": 250,
+          "tax": 0,
+          "shipping": 0,
+          "total": 0,
+          "line_totals": [
+            150,
+            100
+          ],
+          "line_gst": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A11 GST included: a line discount equal to the line and an order discount equal to the subtotal, with shipping",
+      "prices_include_tax": true,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 118,
+          "line_discount_type": "flat",
+          "line_discount_value": 118,
+          "tax_rate": 18
+        },
+        {
+          "qty": 2,
+          "unit_price": 59,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 118,
+      "shipping_cost": 20,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 118,
+          "discount": 118,
+          "tax": 0,
+          "shipping": 20,
+          "total": 20,
+          "line_totals": [
+            0,
+            118
+          ],
+          "line_gst": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A12 GST included: 3 x 33.30 less 99.90 and an order discount of 100%",
+      "prices_include_tax": true,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.3,
+          "line_discount_type": "flat",
+          "line_discount_value": 99.9,
+          "tax_rate": 12
+        },
+        {
+          "qty": 1,
+          "unit_price": 112,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 12
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 100,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 112,
+          "discount": 112,
+          "tax": 0,
+          "shipping": 0,
+          "total": 0,
+          "line_totals": [
+            0,
+            112
+          ],
+          "line_gst": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "A13 everyday discounts: limits unchanged, GST on the amount after the order discount (H2)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 455.55,
+          "line_discount_type": "percent",
+          "line_discount_value": 12.5,
+          "tax_rate": 5
+        },
+        {
+          "qty": 5,
+          "unit_price": 77.77,
+          "line_discount_type": "flat",
+          "line_discount_value": 9.99,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 10,
+      "shipping_cost": 49,
+      "expected": {
+        "accepted": true,
+        "totals": {
+          "subtotal": 1176.07,
+          "discount": 117.61,
+          "tax": 97.25,
+          "shipping": 49,
+          "total": 1204.72,
+          "line_totals": [
+            797.21,
+            378.86
+          ],
+          "line_gst": [
+            35.87,
+            61.38
+          ]
+        }
+      }
+    },
+    {
+      "name": "R1 a line discount of 100.01%",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 100.01,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R2 a line discount of 150% beside a plain line",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 150,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R3 a line discount of 100.004% (a percentage is compared exactly, not rounded)",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 100.004,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R4 a flat line discount of 100.01 on a 100.00 line",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 100.01,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than the line amount (₹100.00)."
+        }
+      }
+    },
+    {
+      "name": "R5 a flat line discount of 100 on 3 x 33.33",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.33,
+          "line_discount_type": "flat",
+          "line_discount_value": 100,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than the line amount (₹99.99)."
+        }
+      }
+    },
+    {
+      "name": "R6 a flat discount on a free line",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 0,
+          "line_discount_type": "flat",
+          "line_discount_value": 1,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than the line amount (₹0.00)."
+        }
+      }
+    },
+    {
+      "name": "R7 a crafted line discount without a type counts as flat",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 150,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than the line amount (₹100.00)."
+        }
+      }
+    },
+    {
+      "name": "R8 two invalid lines and a valid one: each invalid row gets its own message",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 150,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 200,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%.",
+          "items.1.line_discount_value": "The line discount can't be more than the line amount (₹100.00)."
+        }
+      }
+    },
+    {
+      "name": "R9 an order discount of 100.01%",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 100.01,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R10 an order discount of 150% with shipping",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 150,
+      "shipping_cost": 10,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R11 a flat order discount of 200.01 on a 200.00 subtotal",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 200.01,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹200.00)."
+        }
+      }
+    },
+    {
+      "name": "R12 a flat order discount above the subtotal after line discounts",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 50,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 0
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 250.01,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹250.00)."
+        }
+      }
+    },
+    {
+      "name": "R13 a flat order discount above a rounded subtotal",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 3,
+          "unit_price": 33.33,
+          "line_discount_type": "percent",
+          "line_discount_value": 7,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 93,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹92.99)."
+        }
+      }
+    },
+    {
+      "name": "R14 amounts in the message are formatted with thousands separators",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 1234.5,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 0
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 1234.51,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹1,234.50)."
+        }
+      }
+    },
+    {
+      "name": "R15 a crafted order discount without a type counts as flat",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 250,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹200.00)."
+        }
+      }
+    },
+    {
+      "name": "R16 an invalid line: the flat order discount is not checked against a subtotal it would make negative",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "flat",
+          "line_discount_value": 150,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 60,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than the line amount (₹100.00)."
+        }
+      }
+    },
+    {
+      "name": "R17 an invalid line and an order discount of 150%: both are reported",
+      "prices_include_tax": false,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": "percent",
+          "line_discount_value": 150,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 100,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "percent",
+      "discount_value": 150,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%.",
+          "discount_value": "The order discount can't be more than 100%."
+        }
+      }
+    },
+    {
+      "name": "R18 GST included: a flat order discount above the subtotal",
+      "prices_include_tax": true,
+      "rows": [
+        {
+          "qty": 2,
+          "unit_price": 59,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": "flat",
+      "discount_value": 118.01,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "discount_value": "The order discount can't be more than the subtotal (₹118.00)."
+        }
+      }
+    },
+    {
+      "name": "R19 GST included: a line discount of 150%",
+      "prices_include_tax": true,
+      "rows": [
+        {
+          "qty": 1,
+          "unit_price": 118,
+          "line_discount_type": "percent",
+          "line_discount_value": 150,
+          "tax_rate": 18
+        },
+        {
+          "qty": 1,
+          "unit_price": 59,
+          "line_discount_type": null,
+          "line_discount_value": 0,
+          "tax_rate": 18
+        }
+      ],
+      "discount_type": null,
+      "discount_value": 0,
+      "shipping_cost": 0,
+      "expected": {
+        "accepted": false,
+        "errors": {
+          "items.0.line_discount_value": "The line discount can't be more than 100%."
+        }
+      }
+    }
+  ]
+}

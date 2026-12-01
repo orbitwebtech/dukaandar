@@ -61,9 +61,8 @@ class HandleInertiaRequests extends Middleware
                         'name' => $store->name,
                         'role' => $user?->roleIn($store),
                         'primary_color' => \App\Support\ThemePalette::normalize($store->getSetting('primary_color')),
-                        'permissions' => $isOwner
-                            ? \App\Support\Permissions::all()
-                            : ($user?->membershipFor($store)?->permissions ?? []),
+                        // Effective permissions (role defaults included), same resolution as the backend checks
+                        'permissions' => $user ? $user->permissionsIn($store) : [],
                     ];
                 },
                 'stores' => $user ? $user->stores()

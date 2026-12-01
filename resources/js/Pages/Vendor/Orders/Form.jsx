@@ -1,6 +1,7 @@
 import { Head, Link, useForm, router, usePage } from '@inertiajs/react';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
+import SkuTag from '@/Components/SkuTag';
 import { useStorePath } from '@/lib/storePath';
 import Card, { CardHeader } from '@/Components/Card';
 import SearchableSelect from '@/Components/SearchableSelect';
@@ -9,25 +10,23 @@ import Label from '@/Components/Label';
 import Button from '@/Components/Button';
 import PhoneInput from '@/Components/PhoneInput';
 import { splitPhone, combinePhone, DEFAULT_DIAL } from '@/lib/countryCodes';
+import { customerMatches } from '@/lib/customerSearch';
+import { rowErrorMessages, customerStepError, unhandledErrorMessages } from '@/lib/orderFormErrors';
+import { orderTotals, cleanOrderLine, lineAmount, round2 } from '@/lib/orderTotals';
+import { orderDiscountError } from '@/lib/discountLimits';
+import { initialCouponDiscount, discountForCouponCode, isCouponDiscountLocked, normalizeCode, activeCouponFor, isOriginalCouponCode, pendingCouponCode, couponSuccessMessage } from '@/lib/couponDiscount';
 import { Plus, Trash2, UserPlus, ShoppingCart, X, Camera, Percent } from 'lucide-react';
 import BarcodeScannerModal from '@/Components/BarcodeScannerModal';
+import Modal from '@/Components/Modal';
+import { statusOptions, statusChangeConfirmation } from '@/lib/orderStatus';
+import { lineStock, stockHint } from '@/lib/orderStock';
+import ProductThumb, { ThumbLabel } from '@/Components/Products/ProductThumb';
+
+// P5: product picker options show the Main Image (display only)
+const productOptionLabel = (option) => <ThumbLabel src={option.product?.main_image} label={option.label} />;
 
 const formatCurrency = (amount) =>
     '₹' + Number(amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
-
-const calcLineTotal = (qty, unitPrice, discountType, discountValue) => {
-    const base = Number(qty || 0) * Number(unitPrice || 0);
-    if (!base) return 0;
-    if (discountType === 'flat') return Math.max(0, base - Number(discountValue || 0));
-    if (discountType === 'percent') return Math.max(0, base * (1 - Number(discountValue || 0) / 100));
-    return base;
-};
-
-const calcGrandTotal = (subtotal, discountType, discountValue) => {
-    if (discountType === 'flat') return Math.max(0, subtotal - Number(discountValue || 0));
-    if (discountType === 'percent') return Math.max(0, subtotal * (1 - Number(discountValue || 0) / 100));
-    return subtotal;
-};
 
 let itemKeyCounter = 0;
 const makeKey = () => `item_${++itemKeyCounter}_${Date.now()}`;
@@ -49,7 +48,7 @@ function variantLabel(v) {
     return Object.entries(v.attributes).map(([k, val]) => `${k}: ${val}`).join(' · ');
 }
 
-function ItemRow({ item, idx, products, productOptions, allItems, allErrors, updateItem, removeItem, handleProductChange, handleVariantChange, isEdit, order, canRemove }) {
+function ItemRow({ item, idx, products, productOptions, allItems, allErrors, updateItem, removeItem, handleProductChange, handleVariantChange, isEdit, order, canRemove, limits = {}, reservedStock = {}, needsStock = true }) {
     const [discountOpen, setDiscountOpen] = useState(
         Number(item.line_discount_value || 0) > 0
     );
@@ -64,28 +63,32 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
     const variantOptions = isVariable
         ? selectedProduct.variants
             .filter(v => v.id === item.variant_id || !usedVariantIds.includes(v.id))
-            .map((v) => ({ value: v.id, label: variantLabel(v) }))
+            .map((v) => ({ value: v.id, label: `${variantLabel(v)}${v.sku ? ` (SKU: ${v.sku})` : ""}` }))
         : [];
 
-    const lineTotal = calcLineTotal(item.qty, item.unit_price, item.line_discount_type, item.line_discount_value);
+    const lineTotal = round2(lineAmount(item)); // N1: rounded like the saved line_total
 
-    // Available stock (factor in this order's existing qty if editing a delivered order)
-    const existingItem = isEdit && order.status === 'delivered'
-        ? order.items?.find(oi => oi.product_id === item.product_id && (oi.variant_id ?? null) === (item.variant_id ?? null))
-        : null;
-    const reservedQty = existingItem ? Number(existingItem.qty) || 0 : 0;
-    let availableStock = null;
-    if (selectedProduct && selectedProduct.type === 'simple') {
-        availableStock = (Number(selectedProduct.stock_qty) || 0) + reservedQty;
-    } else if (item.variant_id && selectedProduct?.variants?.length) {
-        const v = selectedProduct.variants.find(x => x.id === item.variant_id);
-        if (v) availableStock = (Number(v.stock_qty) || 0) + reservedQty;
-    }
-    const overStock = availableStock !== null && Number(item.qty) > availableStock;
-    const outOfStock = availableStock !== null && availableStock <= 0;
-    const stockHint = availableStock !== null
-        ? (outOfStock ? 'OUT' : `${availableStock} in stock`)
-        : null;
+    // M6: stock on hand, the units other Confirmed orders reserve (from the server) and what is available for this order -
+    // a hint only: the server checks (and never refuses an edit for quantities it does not add). An edited delivered order
+    // gets back what it took (all its lines of this item).
+    const ownTaken = isEdit && order.status === 'delivered'
+        ? (order.items ?? [])
+            .filter((oi) => oi.product_id === item.product_id && (oi.variant_id ?? null) === (item.variant_id ?? null))
+            .reduce((sum, oi) => sum + (Number(oi.qty) || 0), 0)
+        : 0;
+    const stock = lineStock({ product: selectedProduct, variantId: item.variant_id ?? null, reservedStock, ownTaken });
+    const hint = stockHint(stock, item.qty, { needsStock });
+    const overStock = hint?.tone === 'over';
+    const outOfStock = hint?.tone === 'out';
+
+    // H3: the server's errors for this row (stock, quantity, product, price, discount), shown under the row. A variable
+    // product's variant picker shows its own error, and an empty row's product picker its own - not repeated here.
+    const rowMessages = rowErrorMessages(allErrors, idx, !item.product_id ? ['product_id'] : (isVariable ? ['variant_id'] : []));
+    const rowErrorList = (className) => rowMessages.length > 0 && (
+        <div data-row-errors className={`space-y-0.5 ${className}`}>
+            {rowMessages.map((m) => <p key={m} className="text-xs text-red-600">{m}</p>)}
+        </div>
+    );
 
     // Empty / un-picked row → render the full pickers (manual entry mode)
     if (!item.product_id) {
@@ -105,20 +108,25 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                     onChange={(opt) => handleProductChange(item._key, opt)}
                     placeholder="Search product…"
                     error={allErrors[`items.${idx}.product_id`]}
+                    formatOptionLabel={productOptionLabel /* P5: thumbnail; searching still matches the label text */}
                 />
+                {rowErrorList('')}
             </div>
         );
     }
 
     return (
-        <div className={`rounded-lg border ${overStock || outOfStock ? 'border-red-200 bg-red-50/30' : 'border-gray-200 bg-white'} px-3 py-2`}>
+        <div className={`rounded-lg border ${overStock || outOfStock || rowMessages.length > 0 ? 'border-red-200 bg-red-50/30' : 'border-gray-200 bg-white'} px-3 py-2`}>
             <div className="flex items-start gap-2">
                 {/* Index number */}
                 <span className="text-xs font-semibold text-gray-400 mt-2 w-5 text-right shrink-0">{idx + 1}.</span>
 
+                {/* P5: Main Image (display only); placeholder for a product not in the active list (draft / archived) */}
+                <ProductThumb src={selectedProduct?.main_image} size={32} className="mt-0.5" />
+
                 {/* Product info */}
                 <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-900 truncate">{selectedProduct?.name || 'Unknown product'}</p>
+                    <p className="text-sm font-medium text-gray-900 truncate">{selectedProduct?.name || 'Unknown product'}<SkuTag sku={selectedProduct?.sku} /></p>
                     {isVariable && (
                         <div className="mt-0.5">
                             {variantOptions.length > 1 || !selectedVariant ? (
@@ -131,16 +139,16 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                                     {variantOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                                 </select>
                             ) : (
-                                <span className="text-xs text-gray-500">{variantLabel(selectedVariant)}</span>
+                                <span className="text-xs text-gray-500">{variantLabel(selectedVariant)}<SkuTag sku={selectedVariant?.sku} /></span>
                             )}
                             {allErrors[`items.${idx}.variant_id`] && (
                                 <p className="text-[10px] text-red-600 mt-0.5">{allErrors[`items.${idx}.variant_id`]}</p>
                             )}
                         </div>
                     )}
-                    {stockHint && (
+                    {hint && (
                         <p className={`text-[10px] mt-0.5 ${outOfStock ? 'text-red-600 font-medium' : overStock ? 'text-amber-600 font-medium' : 'text-gray-400'}`}>
-                            {outOfStock ? 'Out of stock' : overStock ? `Only ${availableStock} in stock` : stockHint}
+                            {hint.text}
                         </p>
                     )}
                 </div>
@@ -152,7 +160,8 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                         <input
                             type="number"
                             min="1"
-                            max={availableStock !== null ? availableStock : undefined}
+                            max={limits.qty_max /* L3: the server's quantity limit. M6: no stock-based maximum - it blocked saving an
+                                order whose product ran out (even as Cancelled); the hint shows the stock and the server checks it */}
                             value={item.qty}
                             onChange={(e) => updateItem(item._key, { qty: e.target.value })}
                             onBlur={(e) => updateItem(item._key, { qty: parseInt(e.target.value) || 1 })}
@@ -164,6 +173,7 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                         <input
                             type="number"
                             min="0"
+                            max={limits.unit_price_max /* L3: the server's unit price limit */}
                             step="0.01"
                             value={item.unit_price}
                             onChange={(e) => updateItem(item._key, { unit_price: e.target.value })}
@@ -195,6 +205,8 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                 </div>
             </div>
 
+            {rowErrorList('mt-1 ml-7')}
+
             {discountOpen && (
                 <div className="mt-2 ml-7 flex items-center gap-2 pt-2 border-t border-gray-100">
                     <span className="text-[10px] text-gray-500 uppercase">Line Discount</span>
@@ -221,7 +233,7 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
     );
 }
 
-export default function Form({ customers = [], products = [], nextOrderNumber, settings, order, salesPeople = [], defaultSalesUserId = null }) {
+export default function Form({ customers = [], products = [], nextOrderNumber, settings, order, salesPeople = [], defaultSalesUserId = null, limits = {}, orderVersion = null, allowedStatuses = null, reservedStock = {} }) {
     const url = useStorePath();
     const isEdit = Boolean(order);
 
@@ -256,12 +268,17 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
         coupon_code: order?.coupon_code || '',
         notes: order?.notes || '',
         status: order?.status || 'delivered',
+        // M3: the version of the order this form was opened with - kept in the form's data (not read from the props at
+        // submit), so after a "changed by someone else" refusal the same form keeps being refused until the page is reloaded
+        order_version: orderVersion,
     });
 
     const [showNewCustomer, setShowNewCustomer] = useState(false);
     const [newPhone, setNewPhone] = useState({ dial: DEFAULT_DIAL, national: '' });
     const [customerSearch, setCustomerSearch] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    // M5: Update with a changed status first shows what the change will do; nothing is sent before Confirm
+    const [statusConfirmOpen, setStatusConfirmOpen] = useState(false);
     const [scanInput, setScanInput] = useState('');
     const [scanFeedback, setScanFeedback] = useState(null);
     const [scanLooking, setScanLooking] = useState(false);
@@ -269,8 +286,24 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     const scanInputRef = useRef(null);
     const [couponState, setCouponState] = useState({ status: 'idle', message: '' });
     const [couponChecking, setCouponChecking] = useState(false);
+    // N2: the coupon in charge of the order discount - the edited order's own coupon, or the last one "Apply" accepted.
+    // While the code field holds it, the discount fields show its discount and are locked (lib/couponDiscount.js).
+    const [couponDiscount, setCouponDiscount] = useState(() => initialCouponDiscount(order));
+    // N10 (D6): the edited order's OWN coupon on the terms the order saved - the server keeps it on those terms, so its code
+    // always brings them back (even after another coupon was applied) and "Apply" is not used for it. None for a new order.
+    const [originalCoupon] = useState(() => initialCouponDiscount(order));
+    const [removedCouponCode, setRemovedCouponCode] = useState(null); // whose discount the code field last removed (note)
+    const activeCoupon = activeCouponFor(data.coupon_code, couponDiscount, originalCoupon);
+    const discountLocked = isCouponDiscountLocked(data.coupon_code, couponDiscount, originalCoupon);
+    const isOrderOwnCoupon = isOriginalCouponCode(data.coupon_code, originalCoupon);
     const pageErrors = usePage().props.errors || {};
+    // L4: a typed code that no coupon is in charge of (never applied) blocks saving until it is applied or cleared
+    const couponPending = pendingCouponCode(data.coupon_code, couponDiscount, originalCoupon);
+    const [couponPendingBlocked, setCouponPendingBlocked] = useState(false); // a save was refused for it: the note turns red
+    const couponInputRef = useRef(null);
+    const discountInputRef = useRef(null); // H1: the Order Discount value field - focused when its check stops a save
     const allErrors = { ...pageErrors, ...errors };
+    const otherErrors = unhandledErrorMessages(allErrors); // H3: shown near the Create / Update button
 
     // Reset coupon validation if code or customer changes
     useEffect(() => {
@@ -281,21 +314,15 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     const customerOptions = useMemo(() =>
         customers.map((c) => ({
             value: c.id,
-            label: `${c.name} · ${c.whatsapp}`,
+            // C2: an edited order may keep its own customer after that customer was deleted
+            label: `${c.name} · ${c.whatsapp}${c.deleted_at ? ' (deleted)' : ''}`,
             customer: c,
         })),
     [customers]);
 
-    // Custom filter: match anywhere in name OR whatsapp (not just label start)
-    const filterCustomers = (option, inputValue) => {
-        if (!inputValue) return true;
-        const q = inputValue.toLowerCase();
-        const c = option.data.customer;
-        return (
-            (c.name && c.name.toLowerCase().includes(q)) ||
-            (c.whatsapp && c.whatsapp.includes(q))
-        );
-    };
+    // Custom filter: match anywhere in name OR whatsapp (not just label start); H4: a phone number also matches by
+    // its digits, so "98765 43210" finds "+919876543210" instead of offering to add the customer again
+    const filterCustomers = (option, inputValue) => customerMatches(option.data.customer, inputValue);
 
     // ---- Product options ----
     const productOptions = useMemo(() =>
@@ -453,6 +480,9 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     };
 
     // ---- Totals ----
+    // N1: computed exactly as the server will save them (lib/orderTotals.js). When editing, settings.prices_include_tax is
+    // the mode the ORDER was saved with (OrderController::edit) and each line already on the order keeps its saved GST
+    // rate (M2); a new order uses the store's current setting and each product's current rate.
     const pricesIncludeTax = !!settings?.prices_include_tax;
     const productById = useMemo(() => {
         const m = {};
@@ -460,35 +490,37 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
         return m;
     }, [products]);
 
-    const subtotal = data.items.reduce((sum, item) => {
-        return sum + calcLineTotal(item.qty, item.unit_price, item.line_discount_type, item.line_discount_value);
-    }, 0);
+    const totals = orderTotals({
+        items: data.items,
+        productById,
+        savedItems: isEdit ? (order.items || []) : [],
+        pricesIncludeTax,
+        discountType: data.discount_type,
+        discountValue: data.discount_value,
+        couponCode: data.coupon_code,
+        shippingCost: data.shipping_cost,
+    });
+    const subtotal = totals.rawSubtotal; // unrounded: the coupon check below sends it, as before
 
-    const taxTotal = data.items.reduce((sum, item) => {
-        const lineTotal = calcLineTotal(item.qty, item.unit_price, item.line_discount_type, item.line_discount_value);
-        const rate = Number(productById[item.product_id]?.tax_rate || 0);
-        if (!lineTotal || !rate) return sum;
-        return sum + (pricesIncludeTax
-            ? (lineTotal * rate) / (100 + rate)
-            : (lineTotal * rate) / 100);
-    }, 0);
-
-    const orderDiscountAmount = data.discount_type === 'flat'
-        ? Math.min(subtotal, Number(data.discount_value || 0))
-        : data.discount_type === 'percent'
-            ? subtotal * (Number(data.discount_value || 0) / 100)
-            : 0;
-
-    const shippingCost = Math.max(0, Number(data.shipping_cost || 0));
-
-    const grandTotal = (pricesIncludeTax
-        ? Math.max(0, subtotal - orderDiscountAmount)
-        : Math.max(0, subtotal + taxTotal - orderDiscountAmount)) + shippingCost;
+    // H1: a manual order discount over 100 % or over the subtotal - its message is shown under the field and stops the save
+    // (the server refuses it too). Never with a coupon: the fields then hold the coupon's terms.
+    const orderDiscountMessage = orderDiscountError({
+        discountType: data.discount_type,
+        discountValue: data.discount_value,
+        couponCode: data.coupon_code,
+        subtotal: totals.rawSubtotal,
+    });
 
     // ---- Coupon validation ----
     const canCheckCoupon = !!data.coupon_code && !!data.customer_id && !showNewCustomer && subtotal > 0;
+    // L4: the Apply success message only while its amount still applies, and never next to a newer coupon error
+    const couponSuccess = couponSuccessMessage(couponState, {
+        rawSubtotal: subtotal,
+        hasCouponError: !!pageErrors.coupon_code && pageErrors !== couponState.errorsAtApply,
+    });
     const handleCheckCoupon = async () => {
-        if (!canCheckCoupon || couponChecking) return;
+        if (!canCheckCoupon || couponChecking || isOrderOwnCoupon) return; // N10 (D6): never for the order's own coupon
+        const code = data.coupon_code; // N2: the code this answer is about
         setCouponChecking(true);
         try {
             const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
@@ -503,7 +535,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                     'X-XSRF-TOKEN': csrfToken,
                 },
                 body: JSON.stringify({
-                    code: data.coupon_code,
+                    code,
                     customer_id: data.customer_id,
                     subtotal,
                 }),
@@ -512,6 +544,8 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             setCouponState({
                 status: json.valid ? 'valid' : 'invalid',
                 message: json.message || (json.valid ? 'Coupon is valid.' : 'Invalid coupon.'),
+                subtotal, // L4: the subtotal this answer is about (its amount no longer applies once that changes)
+                errorsAtApply: pageErrors, // L4: a coupon error the server sends after this Apply hides its success message
             });
             if (json.valid) {
                 // Override the manual discount with the coupon's so the totals reflect it
@@ -520,6 +554,9 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                     discount_type: json.discount_type,
                     discount_value: json.discount_value,
                 }));
+                // N2: this coupon is now in charge of the discount (locked; removed again if its code is removed)
+                setCouponDiscount({ code: normalizeCode(code), type: json.discount_type, value: json.discount_value });
+                setRemovedCouponCode(null);
             }
         } catch (err) {
             setCouponState({ status: 'invalid', message: 'Could not verify coupon — try again.' });
@@ -532,15 +569,51 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     const handleSubmit = (e) => {
         e.preventDefault();
 
-        // Clean items: strip _key, ensure proper types for backend
-        const cleanedItems = data.items.map((item) => ({
-            product_id: item.product_id,
-            variant_id: item.variant_id || null,
-            qty: parseInt(item.qty) || 1,
-            unit_price: parseFloat(item.unit_price) || 0,
-            line_discount_type: item.line_discount_value > 0 ? item.line_discount_type : null,
-            line_discount_value: parseFloat(item.line_discount_value) || 0,
-        }));
+        // L4: a typed coupon code that was never applied would be applied by the server without the totals showing it
+        if (couponPending) {
+            setCouponPendingBlocked(true);
+            couponInputRef.current?.focus();
+            return;
+        }
+
+        // H1: a manual order discount over its limit is not sent - the message is already under the field
+        if (orderDiscountMessage) {
+            discountInputRef.current?.focus();
+            return;
+        }
+
+        // M5: an edit that changes the order's status is confirmed first (the box lists what the change will do)
+        if (isEdit && data.status !== order.status) {
+            setStatusConfirmOpen(true);
+            return;
+        }
+
+        submitOrder();
+    };
+
+    const confirmStatusAndSubmit = () => {
+        setStatusConfirmOpen(false);
+        submitOrder();
+    };
+
+    const sumQty = (lines) => (lines ?? []).reduce((sum, line) => sum + (Number(line.qty) || 0), 0);
+    const statusConfirmation = isEdit && data.status !== order.status ? statusChangeConfirmation({
+        orderNumber: order.order_number,
+        from: order.status,
+        to: data.status,
+        itemCount: sumQty(data.items),        // what a delivery would take: the lines being saved
+        takenCount: sumQty(order.items),      // what a delivered order took: its saved lines
+        couponCode: data.status === 'cancelled' ? (order.coupon_code ?? '') : (data.coupon_code ?? ''),
+        paymentStatus: data.payment_status,
+    }) : null;
+    // keeps the box's text while it fades out after Confirm / Cancel
+    const lastStatusConfirmation = useRef(null);
+    if (statusConfirmation) lastStatusConfirmation.current = { ...statusConfirmation, to: data.status };
+    const shownStatusConfirmation = lastStatusConfirmation.current;
+
+    const submitOrder = () => {
+        // Clean items: strip _key, ensure proper types for backend (N1: the same cleaning, now shared with the totals preview)
+        const cleanedItems = data.items.map(cleanOrderLine);
 
         const payload = {
             customer_id: showNewCustomer ? null : data.customer_id,
@@ -556,6 +629,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             notes: data.notes || null,
             coupon_code: data.coupon_code || null,
             status: data.status || 'confirmed',
+            order_version: isEdit ? data.order_version : undefined, // M3
         };
 
         const target = isEdit ? url(`/orders/${order.id}`) : url('/orders');
@@ -621,7 +695,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                         }
                                     }}
                                     placeholder="Search by name or WhatsApp number..."
-                                    error={allErrors.customer_id}
+                                    error={customerStepError(allErrors, { showNewCustomer, customerId: data.customer_id }) /* H3 */}
                                     filterOption={filterCustomers}
                                     noOptionsMessage={CustomerNoOptionsMessage}
                                     onInputChange={(val) => setCustomerSearch(val)}
@@ -740,6 +814,9 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 isEdit={isEdit}
                                 order={order}
                                 canRemove={data.items.length > 1}
+                                limits={limits}
+                                reservedStock={reservedStock ?? {}}
+                                needsStock={data.status !== 'cancelled'}
                             />
                         ))}
                     </div>
@@ -805,7 +882,8 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                     <select
                                         value={data.discount_type}
                                         onChange={(e) => setData('discount_type', e.target.value)}
-                                        className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm text-gray-900 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition"
+                                        disabled={discountLocked /* N2 */}
+                                        className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm text-gray-900 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed"
                                     >
                                         <option value="flat">Flat (₹)</option>
                                         <option value="percent">Percent (%)</option>
@@ -814,13 +892,23 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 <div>
                                     <Label>Discount Value</Label>
                                     <TextInput
+                                        ref={discountInputRef}
                                         type="number"
                                         min="0"
                                         step="0.01"
                                         value={data.discount_value}
                                         onChange={(e) => setData('discount_value', e.target.value)}
+                                        disabled={discountLocked /* N2 */}
+                                        className="disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed"
+                                        data-order-discount-input
+                                        error={orderDiscountMessage || allErrors.discount_value /* H1: the form's check, else the server's */}
                                     />
                                 </div>
+                                {discountLocked && (
+                                    <p data-coupon-lock className="col-span-2 -mt-1 text-xs text-gray-500">
+                                        Set by coupon {activeCoupon.code}. Remove the coupon code to enter a manual discount.
+                                    </p>
+                                )}
                             </div>
 
                             <div>
@@ -828,6 +916,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 <TextInput
                                     type="number"
                                     min="0"
+                                    max={limits.shipping_max /* L3: the server's shipping limit */}
                                     step="0.01"
                                     value={data.shipping_cost}
                                     onChange={(e) => setData('shipping_cost', e.target.value)}
@@ -845,10 +934,10 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                         onChange={(e) => setData('status', e.target.value)}
                                         className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm text-gray-900 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition"
                                     >
-                                        <option value="draft">Draft</option>
-                                        <option value="confirmed">Confirmed</option>
-                                        <option value="delivered">Delivered</option>
-                                        <option value="cancelled">Cancelled</option>
+                                        {/* M5: on an edit, statuses the saved order can't change to are greyed out (not hidden); a new order: all */}
+                                        {statusOptions(isEdit ? allowedStatuses : null).map((option) => (
+                                            <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
+                                        ))}
                                     </select>
                                 </div>
                                 <div>
@@ -883,8 +972,26 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 <div className="flex gap-2">
                                     <div className="flex-1">
                                         <TextInput
+                                            ref={couponInputRef}
                                             value={data.coupon_code}
-                                            onChange={(e) => setData('coupon_code', e.target.value.toUpperCase())}
+                                            onKeyDown={(e) => {
+                                                // L4: Enter applies the coupon (like the scan field's Enter) - never submits the order
+                                                if (e.key === 'Enter') {
+                                                    e.preventDefault();
+                                                    handleCheckCoupon();
+                                                }
+                                            }}
+                                            onChange={(e) => {
+                                                setCouponPendingBlocked(false); // L4
+                                                // N2: the coupon's discount goes with its code - removed when the code is cleared
+                                                // or changed, restored when the same code is typed again
+                                                // N10 (D6): the order's own coupon comes back on its saved terms
+                                                const code = e.target.value.toUpperCase();
+                                                const was = activeCouponFor(data.coupon_code, couponDiscount, originalCoupon);
+                                                const now = activeCouponFor(code, couponDiscount, originalCoupon);
+                                                if (was && !now) setRemovedCouponCode(was.code); else if (now) setRemovedCouponCode(null);
+                                                setData((d) => ({ ...d, coupon_code: code, ...(discountForCouponCode(code, d.coupon_code, couponDiscount, originalCoupon) || {}) }));
+                                            }}
                                             placeholder="Optional coupon code"
                                             error={allErrors.coupon_code}
                                         />
@@ -892,7 +999,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                     <button
                                         type="button"
                                         onClick={handleCheckCoupon}
-                                        disabled={!canCheckCoupon || couponChecking}
+                                        disabled={!canCheckCoupon || couponChecking || isOrderOwnCoupon /* N10 (D6) */}
                                         className="rounded-lg border border-primary-500 bg-primary-50 px-3 py-2 text-sm font-medium text-primary-700 hover:bg-primary-100 transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                                     >
                                         {couponChecking ? 'Checking…' : 'Apply'}
@@ -905,11 +1012,26 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                          subtotal === 0 ? 'Add at least one item to verify.' : ''}
                                     </p>
                                 )}
-                                {couponState.status === 'valid' && (
-                                    <p className="mt-1 text-xs text-emerald-600 font-medium">✓ {couponState.message}</p>
+                                {couponPending && (
+                                    <p data-coupon-pending className={`mt-1 text-xs ${couponPendingBlocked ? 'text-red-600 font-medium' : 'text-amber-700'}`}>
+                                        Click Apply to use this coupon, or clear the code.
+                                    </p>
+                                )}
+                                {couponSuccess && (
+                                    <p className="mt-1 text-xs text-emerald-600 font-medium">✓ {couponSuccess}</p>
                                 )}
                                 {couponState.status === 'invalid' && (
                                     <p className="mt-1 text-xs text-red-600">✗ {couponState.message}</p>
+                                )}
+                                {isOrderOwnCoupon && (
+                                    <p data-coupon-original className="mt-1 text-xs text-gray-500">
+                                        This order's own coupon: it stays on the terms it was redeemed with.
+                                    </p>
+                                )}
+                                {removedCouponCode && !discountLocked && (
+                                    <p data-coupon-removed className="mt-1 text-xs text-amber-700">
+                                        Coupon {removedCouponCode} removed: its discount was removed too. You can enter a manual discount.
+                                    </p>
                                 )}
                             </div>
 
@@ -918,6 +1040,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 <textarea
                                     value={data.notes}
                                     onChange={(e) => setData('notes', e.target.value)}
+                                    maxLength={limits.notes_max /* L3: the server's notes limit (characters) */}
                                     rows={3}
                                     placeholder="Internal notes (not shown on invoice)..."
                                     className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition"
@@ -932,7 +1055,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
 
                                 <div className="flex justify-between text-sm text-gray-600">
                                     <span>Subtotal ({data.items.length} item{data.items.length !== 1 ? 's' : ''})</span>
-                                    <span className="font-medium text-gray-900">{formatCurrency(subtotal)}</span>
+                                    <span className="font-medium text-gray-900">{formatCurrency(totals.subtotal)}</span>
                                 </div>
 
                                 {Number(data.discount_value) > 0 && (
@@ -944,28 +1067,28 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                         <span className="font-medium text-red-600">
                                             - {data.discount_type === 'flat'
                                                 ? formatCurrency(data.discount_value)
-                                                : formatCurrency(subtotal * (Number(data.discount_value) / 100))}
+                                                : formatCurrency(totals.discount) /* N1: rounded like the saved discount */}
                                         </span>
                                     </div>
                                 )}
 
-                                {taxTotal > 0 && (
+                                {totals.taxTotal > 0 && (
                                     <div className="flex justify-between text-sm text-gray-600">
                                         <span>GST {pricesIncludeTax ? '(included)' : ''}</span>
-                                        <span className="font-medium text-gray-900">{pricesIncludeTax ? '' : '+ '}{formatCurrency(taxTotal)}</span>
+                                        <span className="font-medium text-gray-900">{pricesIncludeTax ? '' : '+ '}{formatCurrency(totals.taxTotal)}</span>
                                     </div>
                                 )}
 
-                                {shippingCost > 0 && (
+                                {totals.shipping > 0 && (
                                     <div className="flex justify-between text-sm text-gray-600">
                                         <span>Shipping</span>
-                                        <span className="font-medium text-gray-900">+ {formatCurrency(shippingCost)}</span>
+                                        <span className="font-medium text-gray-900">+ {formatCurrency(totals.shipping)}</span>
                                     </div>
                                 )}
 
                                 <div className="border-t border-gray-200 pt-3 flex justify-between">
                                     <span className="font-semibold text-gray-900">Grand Total</span>
-                                    <span className="text-lg font-bold text-primary-700">{formatCurrency(grandTotal)}</span>
+                                    <span className="text-lg font-bold text-primary-700">{formatCurrency(totals.grandTotal)}</span>
                                 </div>
                             </div>
                         </div>
@@ -975,6 +1098,16 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                 </div>{/* /right column */}
 
                 </div>{/* /grid */}
+
+                {/* H3: any server error the form doesn't show next to a field, so a refused save is never silent */}
+                {otherErrors.length > 0 && (
+                    <div data-unhandled-errors className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                        <p className="font-medium">Please fix the following before saving:</p>
+                        <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                            {otherErrors.map((m) => <li key={m}>{m}</li>)}
+                        </ul>
+                    </div>
+                )}
 
                 {/* ── Actions ── */}
                 <div className="flex items-center justify-end gap-3">
@@ -996,6 +1129,22 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                 onClose={() => setScannerOpen(false)}
                 onScan={handleScannedCode}
             />
+
+            {/* ── M5: confirm the change of status on Update (what it will do); nothing is sent until Confirm ── */}
+            <Modal show={statusConfirmOpen} onClose={() => setStatusConfirmOpen(false)} title={shownStatusConfirmation?.title ?? ''} maxWidth="md">
+                <div className="space-y-4 pt-1">
+                    <ul className="list-disc space-y-1.5 pl-5 text-sm text-gray-700">
+                        {(shownStatusConfirmation?.effects ?? []).map((effect) => <li key={effect}>{effect}</li>)}
+                    </ul>
+                    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <Button type="button" variant="outline" onClick={() => setStatusConfirmOpen(false)}>{shownStatusConfirmation?.cancelLabel}</Button>
+                        <Button type="button" variant={shownStatusConfirmation?.to === 'cancelled' ? 'danger' : 'primary'} onClick={confirmStatusAndSubmit}
+                            disabled={!statusConfirmOpen}>
+                            {shownStatusConfirmation?.confirmLabel}
+                        </Button>
+                    </div>
+                </div>
+            </Modal>
         </VendorLayout>
     );
 }

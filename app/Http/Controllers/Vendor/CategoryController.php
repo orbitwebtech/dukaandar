@@ -38,7 +38,9 @@ class CategoryController extends Controller
             return back()->withErrors(['name' => 'This category already exists.']);
         }
 
-        $store->categories()->create(['name' => $validated['name']]);
+        $category = $store->categories()->create(['name' => $validated['name']]);
+        // One-time data for the product form's "+ Add New Category" (page.flash.newCategory) so it can select it.
+        Inertia::flash('newCategory', ['id' => $category->id, 'name' => $category->name]);
 
         return back()->with('success', 'Category created.');
     }
