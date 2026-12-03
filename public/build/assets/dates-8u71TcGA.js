@@ -1,0 +1,1 @@
+var e=/^(\d{4})-(\d{2})-(\d{2})/;function t(t){if(t==null)return``;let n=e.exec(String(t));return n?`${n[1]}-${n[2]}-${n[3]}`:``}function n(e=new Date){let t=e=>String(e).padStart(2,`0`);return`${e.getFullYear()}-${t(e.getMonth()+1)}-${t(e.getDate())}`}export{n,t};

@@ -17,23 +17,37 @@ use Inertia\Inertia;
 
 class OrganizationController extends Controller
 {
+    /** Organizations list page size: used when `per_page` is missing or invalid. */
+    private const PER_PAGE_DEFAULT = 10;
+
+    /** Largest page size the list accepts; bigger `per_page` values are capped to this. */
+    private const PER_PAGE_MAX = 100;
+
     public function index(Request $request)
     {
-        $query = Organization::with('owner:id,name,email')
+        $query = Organization::with('owner:id,name,email,phone')
             ->withCount(['users', 'stores'])
             ->withSum(['orders as total_revenue' => fn ($q) => $q->whereIn('orders.status', ['confirmed', 'delivered'])], 'total');
 
-        if ($search = $request->input('search')) {
+        // every filter takes a plain text value only (an array such as search[]=a is ignored, never a 500); "0" is a search
+        $filters = array_filter([
+            'search' => $this->textFilter($request, 'search'),
+            'status' => $this->textFilter($request, 'status'),
+            'billing_cycle' => $this->textFilter($request, 'billing_cycle'),
+            'subscription_state' => $this->textFilter($request, 'subscription_state'),
+        ], fn ($value) => $value !== null);
+
+        if (($search = $filters['search'] ?? null) !== null) {
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
                   ->orWhereHas('owner', fn ($o) => $o->where('email', 'like', "%{$search}%"));
             });
         }
 
-        if ($status = $request->input('status')) $query->where('status', $status);
-        if ($cycle = $request->input('billing_cycle')) $query->where('billing_cycle', $cycle);
+        if ($status = $filters['status'] ?? null) $query->where('status', $status);
+        if ($cycle = $filters['billing_cycle'] ?? null) $query->where('billing_cycle', $cycle);
 
-        if ($subState = $request->input('subscription_state')) {
+        if ($subState = $filters['subscription_state'] ?? null) {
             $now = now();
             $weekOut = now()->copy()->addDays(7);
             // Effective access date = whichever is later: subscription_ends_at or trial_ends_at (treat null as 1970)
@@ -69,14 +83,36 @@ class OrganizationController extends Controller
             };
         }
 
+        // newest first; id breaks ties between organizations created in the same second, so no row repeats or vanishes
+        // between pages (each page is its own LIMIT / OFFSET query)
         $organizations = $query->orderBy('created_at', 'desc')
-            ->paginate($request->input('per_page', 10))
+            ->orderBy('id', 'desc')
+            ->paginate($this->perPage($request))
             ->withQueryString();
 
         return Inertia::render('Admin/Organizations/Index', [
             'organizations' => $organizations,
-            'filters' => $request->only(['search', 'status', 'billing_cycle', 'subscription_state']),
+            'filters' => $filters, // only the filters that apply
         ]);
+    }
+
+    /** A filter's value from the query string: a non-empty string, or null (missing, empty, or not a string, e.g. an array). */
+    private function textFilter(Request $request, string $key): ?string
+    {
+        $value = $request->query($key);
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * Page size from the `per_page` query parameter. Only a whole number of 1 or more is accepted; anything else
+     * (missing, empty, zero, negative, decimal, text, an array) uses the default, and large values are capped.
+     */
+    private function perPage(Request $request): int
+    {
+        $perPage = filter_var($request->input('per_page'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        return $perPage === false ? self::PER_PAGE_DEFAULT : min($perPage, self::PER_PAGE_MAX);
     }
 
     public function create()
