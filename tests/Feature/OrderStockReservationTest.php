@@ -360,7 +360,7 @@ class OrderStockReservationTest extends TestCase
             // before the stock-row locks, only the transaction's earlier LOCKS run (store / order / its lines) - no plain
             // read, so on MySQL the reservation read's snapshot starts after the locks are held
             foreach (array_slice($sql, 0, $products) as $statement) {
-                $this->assertMatchesRegularExpression('/^select \* from "(stores|orders|order_items)" where /', $statement, "{$label}: {$statement}");
+                $this->assertMatchesRegularExpression('/^select \* from "(stores|store_locks|orders|order_items)" where /', $statement, "{$label}: {$statement}");
             }
             $firstWrite = $this->firstIndex($sql, '/^(insert|update|delete) /');
             $this->assertTrue($firstWrite === -1 || $firstWrite > $reservations, "{$label}: read before anything is written");

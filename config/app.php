@@ -69,6 +69,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Business Timezone (Orders M11)
+    |--------------------------------------------------------------------------
+    |
+    | The shop's own clock. The application above keeps running in UTC and every
+    | timestamp column keeps holding UTC. What a shop calls "today", "this
+    | month", an hour of its day or an offer's start / end time is read in this
+    | zone - see App\Support\BusinessTime.
+    |
+    */
+
+    'business_timezone' => env('APP_BUSINESS_TIMEZONE', 'Asia/Kolkata'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Locale Configuration
     |--------------------------------------------------------------------------
     |

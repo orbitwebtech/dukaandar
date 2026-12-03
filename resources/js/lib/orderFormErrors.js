@@ -6,12 +6,14 @@
 
 export const SELECT_CUSTOMER = 'Select a customer, or add a new customer.';
 
-// The fields of a product row, in the order their errors are shown
-export const ROW_FIELDS = ['product_id', 'variant_id', 'qty', 'unit_price', 'line_discount_type', 'line_discount_value'];
+// The fields of a product row, in the order their errors are shown. Offers Phase 3: reward - a line added as an offer's
+// reward that the order doesn't earn (Q6), shown under its row
+export const ROW_FIELDS = ['product_id', 'variant_id', 'qty', 'unit_price', 'line_discount_type', 'line_discount_value', 'reward'];
 
 // Errors the form already shows next to their field (outside the product rows). H1: discount_value - under the Order
-// Discount value field.
-const INLINE_KEYS = ['customer_id', 'new_customer.name', 'new_customer.whatsapp', 'order_date', 'sales_user_id', 'shipping_cost', 'coupon_code', 'discount_value'];
+// Discount value field. Offers Phase 3: offers - the offers changed since the totals were shown (Q9), in the offers panel.
+const INLINE_KEYS = ['customer_id', 'new_customer.name', 'new_customer.whatsapp', 'order_date', 'sales_user_id', 'shipping_cost', 'coupon_code', 'discount_value',
+    'offers'];
 const ROW_KEY = new RegExp(`^items\\.(\\d+)\\.(${ROW_FIELDS.join('|')})$`);
 
 const message = (value) => {

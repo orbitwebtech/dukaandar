@@ -11,6 +11,7 @@ class OrderItem extends Model
         'order_id', 'store_id', 'product_id', 'variant_id',
         'qty', 'unit_price', 'unit_cost', 'line_discount_type', 'line_discount_value',
         'line_discount_amount', 'line_total', 'tax_rate', 'tax_amount',
+        'order_offer_id', 'offer_discount_amount', 'offer_units', 'is_reward',
     ];
 
     // Internal cost snapshot for profit reports; kept out of page props / JSON.
@@ -53,6 +54,9 @@ class OrderItem extends Model
         'line_total' => 'decimal:2',
         'tax_rate' => 'decimal:2',
         'tax_amount' => 'decimal:2',
+        'offer_discount_amount' => 'decimal:2',
+        'offer_units' => 'integer',
+        'is_reward' => 'boolean',
     ];
 
     public function order(): BelongsTo
@@ -69,5 +73,11 @@ class OrderItem extends Model
     public function variant(): BelongsTo
     {
         return $this->belongsTo(ProductVariant::class, 'variant_id');
+    }
+
+    /** Offers Phase 3: the order's offer row (snapshot) that discounted this line, if any. */
+    public function orderOffer(): BelongsTo
+    {
+        return $this->belongsTo(OrderOffer::class, 'order_offer_id');
     }
 }

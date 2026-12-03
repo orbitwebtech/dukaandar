@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Support\FiniteNumber;
 use App\Support\ProductPriceLimits;
 use App\Support\PurchaseAmountLimits;
+use App\Support\StoreLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -694,7 +695,10 @@ class PurchaseService
     {
         foreach ($cards as $card) {
             if (in_array($card['mode'], [self::MODE_NEW_SIMPLE, self::MODE_NEW_VARIABLE], true)) {
-                Store::whereKey($store->id)->lockForUpdate()->first();
+                // Store Lock A2: the store's catalog lock row (the SKU lock); the store row only if that row is missing
+                if (!StoreLock::tryHold($store, StoreLock::CATALOG)) {
+                    Store::whereKey($store->id)->lockForUpdate()->first();
+                }
                 return;
             }
         }

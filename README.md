@@ -48,6 +48,7 @@ Open `.env` and set at least:
 | `APP_URL` | The URL you open the app with, e.g. `http://127.0.0.1:8000` or `http://dukaandar.test` |
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | Your MySQL server and database |
 | `DB_ENGINE` | Keep `InnoDB`. Never leave it empty (`DB_ENGINE=` breaks table creation). |
+| `APP_BUSINESS_TIMEZONE` | The shop's time zone, default `Asia/Kolkata`. "Today", report periods, hours of the day and offer start/end times are read in it. The app's own time zone (`timezone` in `config/app.php`) stays `UTC`: timestamps are stored in UTC. |
 | `MAIL_*` | `MAIL_MAILER=log` writes emails to `storage/logs/laravel.log`. New accounts must verify their email address, so configure real SMTP settings anywhere real users sign up. |
 
 Never commit `.env`. `.gitignore` excludes `.env` and every `.env.*` file, except `.env.example`.
@@ -138,17 +139,23 @@ node --test "tests/js/*.test.mjs"    # JavaScript tests
 
 ## 4. Deploying and upgrading: important precautions
 
-This release adds **database migrations `000031` to `000043`**: purchase line items, product archive, SKU uniqueness, stock history, customer and order soft deletes, and optional expense quantity. Follow these steps on every existing installation.
+This release adds **database migrations `000031` to `000047`**. Follow these steps on every existing installation.
+
+- `000031` to `000043`: purchase line items, product archive, SKU uniqueness, stock history, customer and order soft deletes, and optional expense quantity.
+- `000044` to `000047` (Offers): the offers tables, offers on orders (`order_offers` and new order / order line columns), per-store lock rows (`store_locks`, filled for every existing store), and quantity tiers on offers.
+
+An installation that already ran the earlier release only needs `000044` to `000047`; step 2 of 4.1 shows which ones are pending.
 
 ### 4.1 Before the upgrade
 
-1. **Check the server:** `SELECT VERSION();` must show **MySQL 8.0.13 or newer** (not MariaDB).
-2. **Check that every table is InnoDB.** This must return no rows:
+1. **Check the server:** `SELECT VERSION();` must show **MySQL 8.0.13 or newer** (not MariaDB). Also check `SELECT @@innodb_deadlock_detect;` shows `1`: order saves rely on MySQL detecting deadlocks so that the app can retry them.
+2. **See which migrations are pending:** `SELECT COUNT(*), MAX(migration) FROM migrations;` (or `php artisan migrate:status`).
+3. **Check that every table is InnoDB.** This must return no rows:
    ```sql
    SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND ENGINE <> 'InnoDB';
    ```
-3. **Check for duplicate or blank SKUs.** Migration `000036` refuses to run if any store has a blank SKU, or the same SKU twice. It compares products and variants together, ignoring case and surrounding spaces. It changes nothing when it refuses, but the upgrade stops there. This must return no rows:
+4. **Check for duplicate or blank SKUs** (only while `000036` is pending). Migration `000036` refuses to run if any store has a blank SKU, or the same SKU twice. It compares products and variants together, ignoring case and surrounding spaces. It changes nothing when it refuses, but the upgrade stops there. This must return no rows:
    ```sql
    SELECT store_id, TRIM(sku) AS sku_key, COUNT(*) AS uses
    FROM (SELECT store_id, sku FROM products WHERE sku IS NOT NULL
@@ -157,11 +164,17 @@ This release adds **database migrations `000031` to `000043`**: purchase line it
    GROUP BY store_id, TRIM(sku)
    HAVING COUNT(*) > 1 OR sku_key = '';
    ```
-4. **Rehearse.** Restore a copy of the production database on the same MySQL version and run the upgrade there first.
-5. **Tell the store users** about behaviour changes:
+5. **Rehearse.** Restore a copy of the production database on the same MySQL version and run the upgrade there first.
+6. **Set `APP_BUSINESS_TIMEZONE`** in `.env` if the shop is not in India (the default is `Asia/Kolkata`).
+7. **Tell the store users** about behaviour changes:
    - Orders in **Confirmed** status now reserve their stock.
    - Employee and sales roles no longer see the Coupons list.
+   - **Offers** (sidebar → Offers) apply automatically on the order form: percentage and fixed-amount offers (also by quantity), Buy X Get Y, and a special price on order value. The **Offer Report** (sidebar → Offer Report) shows the discounts they gave.
+   - Team members whose permissions were saved before this release do **not** get the new `offers` permissions. The owner grants them on the Team page (managers created after the update get them by default).
+   - If an offer is switched on or off while an order is being saved, that save is refused with "offers changed after its totals were shown"; the user simply saves again.
+   - Offer start and end times, "today" and report periods follow the shop's time zone.
    - Open browser tabs must be reloaded after the update.
+   - Not in this release (planned later): public offer codes, customer-specific offers, bundles / combos and usage limits.
 
 ### 4.2 Upgrade steps (in this order)
 
@@ -189,5 +202,5 @@ php artisan up
 ### 4.3 Rolling back
 
 > ⚠️ **Do NOT use `php artisan migrate:rollback` for this release.**
-> Several of these migrations refuse to roll back once the app has been used. In some cases a rollback would drop the new purchase line data before stopping half-way.
+> Several of these migrations refuse to roll back once the app has been used. In some cases a rollback would drop the new purchase line data before stopping half-way. `000045` refuses once an order has offers, and `000047` once an offer has quantity tiers.
 > **The only safe rollback is to restore the database backup together with the previous code version.** Never run the previous code against the upgraded database: deleted orders and customers would reappear, and stock could be restored twice.

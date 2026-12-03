@@ -1,0 +1,95 @@
+{
+  "_about": [
+    "P5 Quantity Tiers - shared by tests/Feature/OrderOfferQuantityTierParityTest.php (PHP) and tests/js/orderOfferQtyTierTotals.test.mjs (JS), in the format of order_offer_totals_parity.json (Offers Phase 3), which stays unchanged.",
+    "PHP sets each case up with real offers (quantity tiers: min_qty), asks the real offers preview for the case's form (it must answer exactly \"preview\") and saves the form through the real controller with the preview's fingerprint; the saved order must be exactly \"expected\".",
+    "JS feeds the same form and the same preview to resources/js/lib/orderTotals.js orderTotals({..., offers}) (through orderOffers.js keyPreviewResult() + offerTotalsInput()) and expects the same \"expected\".",
+    "Every expected value was worked out by hand from the rules (engine: whole paise, each discount rounded half up once, a maximum discount shared by largest remainder; save: OrderController store() / applyLineTaxes()). Never edit them to make a test pass."
+  ],
+  "categories": ["Kurti", "Socks", "Lehenga"],
+  "catalog": {
+    "KURTI-A": {"name": "Kurti A", "price": 1000, "category": "Kurti"},
+    "KURTI-B": {"name": "Kurti B", "price": 800, "category": "Kurti"},
+    "SOCKS": {"name": "Socks", "price": 120, "category": "Socks"},
+    "CHEAP-SOCKS": {"name": "Cheap Socks", "price": 40, "category": "Socks"},
+    "LEHENGA": {"name": "Lehenga", "category": "Lehenga", "variants": {"LEH-RED": 2000, "LEH-BLUE": 3000}}
+  },
+  "offers": {
+    "KURTI_BULK": {"name": "Kurti Bulk", "type": "percent_off", "applies_to": "categories", "targets": [{"category": "Kurti"}],
+      "tiers": [{"min_qty": 3, "discount_value": 10}, {"min_qty": 5, "discount_value": 15}]},
+    "KURTI_BULK_CAP": {"name": "Kurti Bulk capped", "type": "percent_off", "applies_to": "categories", "max_discount": 500, "targets": [{"category": "Kurti"}],
+      "tiers": [{"min_qty": 3, "discount_value": 10}, {"min_qty": 5, "discount_value": 15}]},
+    "SOCKS_BULK": {"name": "Socks Bulk", "type": "amount_off", "applies_to": "categories", "targets": [{"category": "Socks"}],
+      "tiers": [{"min_qty": 3, "discount_value": 50}, {"min_qty": 6, "discount_value": 100}]},
+    "LEH_BULK": {"name": "Lehenga Bulk", "type": "percent_off", "applies_to": "categories", "targets": [{"category": "Lehenga"}],
+      "tiers": [{"min_qty": 3, "discount_value": 10}]},
+    "ORDER150": {"name": "150 off 3000", "type": "amount_off", "applies_to": "order", "tiers": [{"min_order_value": 3000, "discount_value": 150}]}
+  },
+  "coupons": {},
+  "cases": [
+    {
+      "name": "Quantity tier 10% (3 items: Kurti A x 2 + Kurti B x 1), exclusive 5%",
+      "_hand": "3 units of Kurti: the 3+ tier, 10% on every unit. Kurti A 2 x 1,000 = 2,000 less 200 = 1,800; Kurti B 800 less 80 = 720. Subtotal 2,520. GST 1,800 x 5% = 90 + 720 x 5% = 36 = 126. Total 2,646.",
+      "incl": false, "rates": {"KURTI-A": 5, "KURTI-B": 5}, "offers": ["KURTI_BULK"],
+      "create": {
+        "form": {"rows": [{"sku": "KURTI-A", "qty": 2, "unit_price": "1000", "line_discount_type": "flat", "line_discount_value": 0},
+          {"sku": "KURTI-B", "qty": 1, "unit_price": "800", "line_discount_type": "flat", "line_discount_value": 0}],
+          "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0},
+        "preview": {"lines": [{"offer": "KURTI_BULK", "discount": 200, "reward": false, "reward_units": 0}, {"offer": "KURTI_BULK", "discount": 80, "reward": false, "reward_units": 0}], "order_offer": null},
+        "expected": {"subtotal": "2520.00", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "126.00", "total": "2646.00",
+          "lines": [{"line_total": "1800.00", "offer_discount_amount": "200.00", "tax_amount": "90.00"}, {"line_total": "720.00", "offer_discount_amount": "80.00", "tax_amount": "36.00"}]}
+      }
+    },
+    {
+      "name": "Quantity tier 15% capped at 500 (shared by largest remainder) + an order discount offer 150 over 3,000, no GST",
+      "_hand": "5 units: the 5+ tier, 15% of 2,000 + 2,400 = 660, capped at 500: 500 x 2,000 / 4,400 = 227.2727 -> 227.27, 500 x 2,400 / 4,400 = 272.7272 -> 272.72, the remaining paisa to the larger remainder (B) -> 272.73. Lines 1,772.73 and 2,127.27, subtotal 3,900. Order value 3,900 >= 3,000: 150 off. Total 3,750.",
+      "incl": false, "rates": {}, "offers": ["KURTI_BULK_CAP", "ORDER150"],
+      "create": {
+        "form": {"rows": [{"sku": "KURTI-A", "qty": 2, "unit_price": "1000", "line_discount_type": "flat", "line_discount_value": 0},
+          {"sku": "KURTI-B", "qty": 3, "unit_price": "800", "line_discount_type": "flat", "line_discount_value": 0}],
+          "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0},
+        "preview": {"lines": [{"offer": "KURTI_BULK_CAP", "discount": 227.27, "reward": false, "reward_units": 0}, {"offer": "KURTI_BULK_CAP", "discount": 272.73, "reward": false, "reward_units": 0}],
+          "order_offer": {"offer": "ORDER150", "discount": 150}},
+        "expected": {"subtotal": "3900.00", "discount_amount": "0.00", "offer_discount_amount": "150.00", "tax_total": "0.00", "total": "3750.00",
+          "lines": [{"line_total": "1772.73", "offer_discount_amount": "227.27", "tax_amount": "0.00"}, {"line_total": "2127.27", "offer_discount_amount": "272.73", "tax_amount": "0.00"}]}
+      }
+    },
+    {
+      "name": "Fixed amount off each item by quantity (6 items: the 100 tier), never more than a line, exclusive 12%",
+      "_hand": "Socks 4 x 120 = 480 + Cheap Socks 2 x 40 = 80: 6 units of Socks, the 6+ tier, 100 off each unit. Socks 4 x 100 = 400 -> 80; Cheap Socks 2 x 100 = 200, but the line is 80 -> 0. Subtotal 80. GST 80 x 12% = 9.60 + 0 = 9.60. Total 89.60.",
+      "incl": false, "rates": {"SOCKS": 12, "CHEAP-SOCKS": 12}, "offers": ["SOCKS_BULK"],
+      "create": {
+        "form": {"rows": [{"sku": "SOCKS", "qty": 4, "unit_price": "120", "line_discount_type": "flat", "line_discount_value": 0},
+          {"sku": "CHEAP-SOCKS", "qty": 2, "unit_price": "40", "line_discount_type": "flat", "line_discount_value": 0}],
+          "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0},
+        "preview": {"lines": [{"offer": "SOCKS_BULK", "discount": 400, "reward": false, "reward_units": 0}, {"offer": "SOCKS_BULK", "discount": 80, "reward": false, "reward_units": 0}], "order_offer": null},
+        "expected": {"subtotal": "80.00", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "9.60", "total": "89.60",
+          "lines": [{"line_total": "80.00", "offer_discount_amount": "400.00", "tax_amount": "9.60"}, {"line_total": "0.00", "offer_discount_amount": "80.00", "tax_amount": "0.00"}]}
+      }
+    },
+    {
+      "name": "Variants counted together (Lehenga Red x 2 + Blue x 1 = 3 items), inclusive 12%",
+      "_hand": "3 units of the Lehenga category: 10%. Red 2 x 2,000 = 4,000 less 400 = 3,600; Blue 3,000 less 300 = 2,700. Subtotal 6,300, GST included: 3,600 x 12/112 = 385.714 -> 385.71, 2,700 x 12/112 = 289.286 -> 289.29; total GST 6,300 x 12/112 = 675.00. Total 6,300.",
+      "incl": true, "rates": {"LEHENGA": 12}, "offers": ["LEH_BULK"],
+      "create": {
+        "form": {"rows": [{"sku": "LEH-RED", "qty": 2, "unit_price": "2000", "line_discount_type": "flat", "line_discount_value": 0},
+          {"sku": "LEH-BLUE", "qty": 1, "unit_price": "3000", "line_discount_type": "flat", "line_discount_value": 0}],
+          "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0},
+        "preview": {"lines": [{"offer": "LEH_BULK", "discount": 400, "reward": false, "reward_units": 0}, {"offer": "LEH_BULK", "discount": 300, "reward": false, "reward_units": 0}], "order_offer": null},
+        "expected": {"subtotal": "6300.00", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "675.00", "total": "6300.00",
+          "lines": [{"line_total": "3600.00", "offer_discount_amount": "400.00", "tax_amount": "385.71"}, {"line_total": "2700.00", "offer_discount_amount": "300.00", "tax_amount": "289.29"}]}
+      }
+    },
+    {
+      "name": "Below the first tier (2 items): nothing off, exclusive 5%",
+      "_hand": "2 units of Kurti: below the 3+ tier, no discount. Kurti A 2 x 1,000 = 2,000. GST 100. Total 2,100.",
+      "incl": false, "rates": {"KURTI-A": 5}, "offers": ["KURTI_BULK"],
+      "create": {
+        "form": {"rows": [{"sku": "KURTI-A", "qty": 2, "unit_price": "1000", "line_discount_type": "flat", "line_discount_value": 0}],
+          "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0},
+        "preview": {"lines": [{"offer": null, "discount": 0, "reward": false, "reward_units": 0}], "order_offer": null},
+        "expected": {"subtotal": "2000.00", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "100.00", "total": "2100.00",
+          "lines": [{"line_total": "2000.00", "offer_discount_amount": "0.00", "tax_amount": "100.00"}]}
+      }
+    }
+  ]
+}

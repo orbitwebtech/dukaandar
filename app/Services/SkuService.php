@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Store;
+use App\Support\StoreLock;
 
 /**
  * SKU is the identifier of a product (product names are only labels and may repeat).
@@ -35,10 +36,15 @@ class SkuService
         return mb_strtolower(trim($sku));
     }
 
-    /** Take the store's SKU lock for the rest of the current transaction. */
+    /**
+     * Take the store's SKU lock for the rest of the current transaction.
+     * Store Lock A2: the store's catalog lock row (store_locks); the store row only if that row is missing.
+     */
     public function lockStore(Store $store): void
     {
-        Store::whereKey($store->id)->lockForUpdate()->first();
+        if (!StoreLock::tryHold($store, StoreLock::CATALOG)) {
+            Store::whereKey($store->id)->lockForUpdate()->first();
+        }
     }
 
     /**

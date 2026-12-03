@@ -33,7 +33,9 @@ class StockLockOrderTest extends TestCase
 
     private const S = '/store/store-a';
 
-    private const STORE_LOCK = '/^select \* from "stores" where "stores"\."id" = \?/';
+    // Store Lock A2: the store's dedicated lock rows (store_locks) - order numbers for orders, the catalog for SKUs - replace the store row
+    private const ORDER_NUMBERS_LOCK = '/^select \* from "store_locks" where "store_id" = \? and "name" = \? limit 1 \[\d+,"order_numbers"\]$/';
+    private const CATALOG_LOCK = '/^select \* from "store_locks" where "store_id" = \? and "name" = \? limit 1 \[\d+,"catalog"\]$/';
     private const ORDER_LOCK = '/^select \* from "orders" where "store_id" = \? and "orders"\."id" = \?/';
     private const LINES_LOCK = '/^select \* from "order_items" where "order_items"\."order_id" = \?/';
     private const PRODUCTS_LOCK = '/^select \* from "products" where "store_id" = \? and "id" in /';
@@ -135,9 +137,9 @@ class StockLockOrderTest extends TestCase
     {
         $sql = $this->transactionOf(fn () => $this->post(self::S . '/orders', $this->payload([[$this->saree, 1, $this->red], [$this->shirt, 1]], 'delivered', ['coupon_code' => 'SMALL']))->assertSessionHasNoErrors());
 
-        $this->assertMatchesRegularExpression(self::STORE_LOCK, $sql[0], 'the store row is the first statement');
-        $this->assertInOrder($sql, [self::STORE_LOCK, self::PRODUCTS_LOCK, self::VARIANTS_LOCK, self::ISSUANCES]);
-        $this->assertGreaterThan($this->first($sql, self::STORE_LOCK), $this->first($sql, self::NEXT_NUMBER), 'order number read under the store lock');
+        $this->assertMatchesRegularExpression(self::ORDER_NUMBERS_LOCK, $sql[0], 'the order-number lock is the first statement');
+        $this->assertInOrder($sql, [self::ORDER_NUMBERS_LOCK, self::PRODUCTS_LOCK, self::VARIANTS_LOCK, self::ISSUANCES]);
+        $this->assertGreaterThan($this->first($sql, self::ORDER_NUMBERS_LOCK), $this->first($sql, self::NEXT_NUMBER), 'order number read under the order-number lock');
         $this->assertGreaterThan($this->first($sql, self::VARIANTS_LOCK), $this->first($sql, self::STOCK_WRITE));
         $this->assertStringContainsString(json_encode([$this->store->id, $this->shirt->id, $this->saree->id]), $sql[$this->first($sql, self::PRODUCTS_LOCK)], 'products in ascending id');
     }
@@ -178,8 +180,8 @@ class StockLockOrderTest extends TestCase
         $order = $this->createOrder([[$this->shirt, 1]]);
         $sql = $this->transactionOf(fn () => $this->post(self::S . "/orders/{$order->id}/duplicate")->assertRedirect());
 
-        $this->assertMatchesRegularExpression(self::STORE_LOCK, $sql[0]);
-        $this->assertInOrder($sql, [self::STORE_LOCK, self::NEXT_NUMBER, '/^insert into "orders"/']);
+        $this->assertMatchesRegularExpression(self::ORDER_NUMBERS_LOCK, $sql[0]);
+        $this->assertInOrder($sql, [self::ORDER_NUMBERS_LOCK, self::NEXT_NUMBER, '/^insert into "orders"/']);
     }
 
     // ------------------------------------------------------------------ Adjust Stock
@@ -206,7 +208,7 @@ class StockLockOrderTest extends TestCase
 
         $sql = $this->transactionOf(fn () => $this->put(self::S . "/products/{$p->id}", $form)->assertSessionHasNoErrors());
 
-        $this->assertMatchesRegularExpression(self::STORE_LOCK, $sql[0], 'store row (SKU lock) first, as before');
+        $this->assertMatchesRegularExpression(self::CATALOG_LOCK, $sql[0], 'the catalog lock (SKUs) first, where the store row was');
         $this->assertMatchesRegularExpression('/^select \* from "products" where "products"\."id" = \?/', $sql[1], 'then the product row');
         $this->assertGreaterThan(1, $this->first($sql, '/ from "product_variants"/'), 'no variant row before the product row');
         $this->assertSame([50, 50], [(int) $this->red->fresh()->stock_qty, (int) $this->blue->fresh()->stock_qty], 'an unchanged save moves no stock');

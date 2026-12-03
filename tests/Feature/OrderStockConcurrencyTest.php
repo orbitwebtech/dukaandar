@@ -364,8 +364,8 @@ class OrderStockConcurrencyTest extends TestCase
     {
         $hooked = false;
         DB::listen(function ($query) use (&$hooked) {
-            // right after the store row lock (first statement of the transaction): the product is archived meanwhile
-            if (!$hooked && preg_match('/^select \* from "stores" where "stores"\."id" = \?/', $query->sql)) {
+            // right after the store's order-number lock (first statement of the transaction; Store Lock A2): the product is archived meanwhile
+            if (!$hooked && preg_match('/^select \* from "store_locks" where "store_id" = \? and "name" = \?/', $query->sql)) {
                 $hooked = true;
                 DB::table('products')->where('id', $this->shirt->id)->update(['deleted_at' => now()]);
             }

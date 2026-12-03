@@ -30,6 +30,22 @@ final class DiscountLimits
     }
 
     /**
+     * Offers Phase 3: the manual order discount checked again on the subtotal the order is saved with - after its line
+     * discounts AND its item offers / special prices (errors() checks it before the offers). A flat amount (or no type) may
+     * not be more than that subtotal: its message, or null when it fits. A percentage always fits here (errors() keeps it
+     * at 100 % at most).
+     */
+    public static function orderDiscountOverSubtotal(?string $type, $value, float $subtotal): ?string
+    {
+        $value = (float) ($value ?? 0);
+        if ($type === 'percent' || $value <= 0 || self::paise($value) <= self::paise($subtotal)) {
+            return null;
+        }
+
+        return self::subtotalExceeded($subtotal);
+    }
+
+    /**
      * An amount rounded to paise as it is saved - never -0.0. A discount equal to its amount can leave a remainder like
      * -0.00000000000001 (3 x 33.30 less 99.90), which round() makes -0.0; adding 0.0 turns that into 0.0. Any other value
      * is exactly round($amount, 2).

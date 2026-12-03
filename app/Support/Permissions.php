@@ -4,9 +4,10 @@ namespace App\Support;
 
 class Permissions
 {
+    // Offers Phase 1 (D11): `offers` - the owner has it all, a manager by default; employees and sales staff don't
     public const RESOURCES = [
         'products', 'categories', 'customers', 'orders',
-        'coupons', 'purchases', 'reports', 'settings',
+        'coupons', 'offers', 'purchases', 'reports', 'settings',
     ];
 
     public const ACTIONS = ['create', 'read', 'update', 'delete'];
@@ -33,7 +34,7 @@ class Permissions
         return match ($role) {
             'owner' => self::all(),
             'manager' => array_merge(
-                self::crudFor(['products', 'categories', 'customers', 'orders', 'coupons', 'purchases']),
+                self::crudFor(['products', 'categories', 'customers', 'orders', 'coupons', 'offers', 'purchases']),
                 ['reports.read', 'settings.read', 'settings.update', 'team.invite']
             ),
             'employee' => [

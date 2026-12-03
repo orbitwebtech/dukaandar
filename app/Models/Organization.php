@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\SerializesDateOnly;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -9,6 +10,11 @@ use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class Organization extends Model
 {
+    use SerializesDateOnly;
+
+    // Orders M11: date-only columns sent to the browser as the plain stored day (Concerns\SerializesDateOnly)
+    protected array $dateOnlyAttributes = ['trial_ends_at', 'subscription_ends_at'];
+
     protected $fillable = ['name', 'owner_user_id', 'status', 'max_stores', 'billing_cycle', 'trial_ends_at', 'subscription_ends_at'];
 
     protected $casts = [

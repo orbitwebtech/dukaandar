@@ -6,17 +6,19 @@ import TextInput from '@/Components/TextInput';
 import Label from '@/Components/Label';
 import Button from '@/Components/Button';
 import { ArrowLeft } from 'lucide-react';
+import { dateOnly, localToday } from '@/lib/dates';
 
 const SUGGESTED = ['Parcel charge', 'Stock purchase', 'Salary', 'Tea / Snacks', 'Internet', 'Electricity', 'Rent', 'Packaging', 'Repairs', 'Marketing', 'Other'];
 
-export default function ExpenseForm({ expense, stores = [], categories = [] }) {
+export default function ExpenseForm({ expense, stores = [], categories = [], today: businessToday = null }) {
     const isEdit = !!expense;
-    const today = new Date().toISOString().split('T')[0];
+    // Orders M11: the shop's day (IST) from the server, not the UTC day; the stored date read as text
+    const today = dateOnly(businessToday) || localToday();
 
     const { data, setData, post, put, processing, errors } = useForm(isEdit ? {
         category: expense.category,
         amount: expense.amount,
-        expense_date: expense.expense_date ? new Date(expense.expense_date).toISOString().split('T')[0] : today,
+        expense_date: dateOnly(expense.expense_date) || today,
         store_id: expense.store_id || '',
         notes: expense.notes || '',
     } : {

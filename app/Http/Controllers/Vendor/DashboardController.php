@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Store;
+use App\Support\BusinessTime;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Inertia\Inertia;
@@ -17,7 +18,7 @@ class DashboardController extends Controller
     public function index(Request $request, Store $store)
     {
         $storeId = $store->id;
-        $now = now();
+        $now = BusinessTime::now(); // Orders M11: "this month" and "today" are the shop's (IST)
 
         // F1: every store member opens the dashboard (it is the page after login), but only the data they may see is
         // computed and sent - orders and revenue need orders.read; the customer count, top customers and birthdays /
@@ -73,7 +74,8 @@ class DashboardController extends Controller
                 ->limit(5)
                 ->get(['id', 'name', 'whatsapp', 'total_orders', 'total_spent', 'type']);
 
-            $upcomingCelebrations = $this->upcomingCelebrations($storeId, $now, 30, 8);
+            // Orders M11: counted from the shop's day, as a plain date like the birthdate / anniversary dates it is compared with
+            $upcomingCelebrations = $this->upcomingCelebrations($storeId, BusinessTime::todayDate(), 30, 8);
         }
 
         return Inertia::render('Vendor/Dashboard', [

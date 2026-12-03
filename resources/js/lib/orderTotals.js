@@ -92,23 +92,39 @@ export function savedLineTaxRates(savedItems, lines) {
  * savedItems: the edited order's saved lines (none for a new order); pricesIncludeTax: the order's saved mode when
  * editing, the store's current setting for a new order. Money values are rounded like the saved order's columns;
  * rawSubtotal is the unrounded subtotal (the server checks a coupon's minimum against it).
+ * Offers Phase 3: offers - what the offers do to the order (lib/orderOffers.js offerTotalsInput(), from the offers preview):
+ * { lines: [{ discount, reward }] aligned with items, orderDiscount }. An item offer / special price comes off its line
+ * (OrderController: line_total = qty x unit price - manual discount - offer discount; C4), so rawSubtotal is after them and
+ * a coupon / manual discount works on it. The order-discount offer only counts while there is no coupon / manual discount
+ * (D3); GST shares it over ALL lines, reward lines included, like a coupon (Q2), and the grand total subtracts it. A line's
+ * reward mark changes no amount. offers null (or left out): exactly the totals of before (offerDiscount and
+ * offerLineDiscount 0). Tests: tests/js/orderOfferTotals.test.mjs + tests/Feature/OrderOfferTotalsParityTest.php
+ * (tests/fixtures/order_offer_totals_parity.json).
  */
-export function orderTotals({ items, productById, savedItems = [], pricesIncludeTax, discountType, discountValue, couponCode, shippingCost }) {
+export function orderTotals({ items, productById, savedItems = [], pricesIncludeTax, discountType, discountValue, couponCode, shippingCost, offers = null }) {
     const saved = savedLineTaxRates(savedItems, items.map(cleanOrderLine));
-    const lineTotals = items.map(lineAmount);
+    const lineOffers = items.map((item, i) => Number(offers?.lines?.[i]?.discount) || 0);
+    const lineTotals = items.map((item, i) => {
+        const amount = lineAmount(item);
+        return lineOffers[i] > 0 ? Math.max(0, amount - lineOffers[i]) : amount;
+    });
     const lineRates = items.map((item, i) => (i in saved ? saved[i] : Number(productById[item.product_id]?.tax_rate || 0)));
 
     const rawSubtotal = lineTotals.reduce((sum, amount) => sum + amount, 0);
 
     const value = parseFloat(discountValue) || 0;
     let discount = 0;
+    let offerDiscount = 0; // Offers Phase 3 (D3): the order-discount offer - only when there is no coupon / manual discount
     if (value > 0) {
         // H1 (D4): a coupon's percentage counts at most 100 %, like CouponService::discountOnTerms(); a manual percentage over
         // 100 is refused (form and server), so its preview is left as it was
         const percent = couponCode ? Math.min(value, 100) : value;
         discount = discountType === 'percent' ? rawSubtotal * (percent / 100) : Math.min(rawSubtotal, value);
         if (couponCode) discount = round2(discount); // CouponService::calculateDiscount() rounds a coupon's discount
+    } else if (offers) {
+        offerDiscount = round2(Math.max(0, Number(offers.orderDiscount) || 0)); // DiscountLimits::money(), as the save takes it
     }
+    const orderDiscount = discount + offerDiscount; // at most one of the two is above 0
 
     // applyLineTaxes(): each line's GST on its ROUNDED line total, the GST total rounded once. H2: GST is charged on what
     // remains of each line after the order discount, which is shared across the lines in proportion to their line totals
@@ -117,13 +133,16 @@ export function orderTotals({ items, productById, savedItems = [], pricesInclude
         const rate = lineRates[i];
         const line = round2(amount);
         if (!(rate > 0) || !line) return sum;
-        const taxable = discount > 0 && base > 0 ? Math.max(0, line - (discount * line) / base) : line;
+        const taxable = orderDiscount > 0 && base > 0 ? Math.max(0, line - (orderDiscount * line) / base) : line;
         return sum + (pricesIncludeTax ? (taxable * rate) / (100 + rate) : (taxable * rate) / 100);
     }, 0));
     const shipping = round2(Math.max(0, parseFloat(shippingCost) || 0));
     const grandTotal = round2((pricesIncludeTax
-        ? Math.max(0, rawSubtotal - discount)
-        : Math.max(0, rawSubtotal + taxTotal - discount)) + shipping);
+        ? Math.max(0, rawSubtotal - discount - offerDiscount)
+        : Math.max(0, rawSubtotal + taxTotal - discount - offerDiscount)) + shipping);
+    // what the item offers and special prices took off the lines (at most each line's amount)
+    const offerLineDiscount = round2(items.reduce((sum, item, i) => (lineOffers[i] > 0 ? sum + Math.min(lineOffers[i], lineAmount(item)) : sum), 0));
 
-    return { lineTotals, lineRates, rawSubtotal, subtotal: round2(rawSubtotal), taxTotal, discount: round2(discount), shipping, grandTotal };
+    return { lineTotals, lineRates, rawSubtotal, subtotal: round2(rawSubtotal), taxTotal, discount: round2(discount), shipping, grandTotal,
+        offerDiscount, offerLineDiscount };
 }

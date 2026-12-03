@@ -10,6 +10,7 @@ use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\Purchase;
 use App\Models\Store;
+use App\Support\BusinessTime;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -27,11 +28,17 @@ class ReportController extends Controller
      * back to (subtotal − discount) exactly. Requires the query to join
      * `orders`. Returns a bare expression; wrap in SUM()/add an alias as
      * the caller needs.
+     * Offers Phase 3: the order-discount offer (orders.offer_discount_amount,
+     * kept apart from the coupon / manual discount_amount) is allocated the
+     * same way - 0 on an order without one, so its figures don't change.
+     * Item offers and special prices are already inside line_total. Reward
+     * giveaways show a negative margin on the reward product's line; the
+     * order's margin as a whole is correct.
      */
     private function netLineRevenueSql(): string
     {
         return 'order_items.line_total * (CASE WHEN orders.subtotal > 0 '
-            . 'THEN (orders.subtotal - COALESCE(orders.discount_amount, 0)) / orders.subtotal '
+            . 'THEN (orders.subtotal - COALESCE(orders.discount_amount, 0) - COALESCE(orders.offer_discount_amount, 0)) / orders.subtotal '
             . 'ELSE 1 END)';
     }
 
@@ -92,7 +99,8 @@ class ReportController extends Controller
                     'sku' => $p->sku,
                     'category' => $p->category?->name,
                     'stock_qty' => $p->getTotalStock(),
-                    'last_ordered' => $lastOrdered ? $lastOrdered->created_at->format('Y-m-d') : null,
+                    // Orders M11: the shop's day (IST) of the stored UTC time
+                    'last_ordered' => $lastOrdered ? $lastOrdered->created_at->copy()->setTimezone(BusinessTime::zone())->format('Y-m-d') : null,
                     'days_since' => $lastOrdered ? now()->diffInDays($lastOrdered->created_at) : null,
                 ];
             })
@@ -123,7 +131,8 @@ class ReportController extends Controller
 
         // C2: deleted customers still count for the period they belong to, so past figures never change
         $newCustomers = Customer::withTrashed()->where('store_id', $storeId)
-            ->whereBetween('created_at', [$startDate, $endDate])
+            // Orders M11: created_at holds UTC - the shop's days as the UTC instants they start and end at
+            ->whereBetween('created_at', [$startDate->copy()->utc(), $endDate->copy()->utc()])
             ->count();
 
         $repeatCustomers = Customer::withTrashed()->where('store_id', $storeId)
@@ -206,12 +215,18 @@ class ReportController extends Controller
             ->groupBy('customers.type')
             ->get();
 
-        // Hour of day — when do orders happen
-        $hourOfDay = (clone $orders)
-            ->select(DB::raw('HOUR(created_at) as hour'), DB::raw('COUNT(*) as count'), DB::raw('SUM(total) as total'))
-            ->groupBy('hour')
-            ->orderBy('hour')
-            ->get();
+        // Hour of day — when do orders happen.
+        // Orders M11: the hour of the shop's day (IST) at which each order was entered (created_at, stored in UTC). Grouped
+        // here, not in SQL: IST is UTC+05:30, so one UTC hour is split over two hours of the shop's day.
+        $byHour = [];
+        foreach ((clone $orders)->toBase()->get(['created_at', 'total']) as $row) {
+            $hour = BusinessTime::hourOf((string) $row->created_at);
+            $byHour[$hour] ??= ['hour' => $hour, 'count' => 0, 'total' => 0.0];
+            $byHour[$hour]['count']++;
+            $byHour[$hour]['total'] += (float) $row->total;
+        }
+        ksort($byHour);
+        $hourOfDay = array_values(array_map(fn (array $h) => array_merge($h, ['total' => round($h['total'], 2)]), $byHour));
 
         return Inertia::render('Vendor/Reports/Sales', [
             'stats' => [
@@ -549,7 +564,7 @@ class ReportController extends Controller
                     fputcsv($h, [$p->name, $p->sku, $p->category?->name, $p->type, $p->getTotalStock(), $p->low_stock_threshold, $p->getStockStatus()]);
                 }
                 fclose($h);
-            }, 'inventory-' . date('Y-m-d') . '.csv');
+            }, 'inventory-' . BusinessTime::today() . '.csv');
         }
 
         if ($type === 'sales') {
@@ -566,7 +581,7 @@ class ReportController extends Controller
                     fputcsv($h, [$o->order_number, $o->order_date->format('Y-m-d'), $o->customer->name, $o->total, $o->payment_method, $o->payment_status]);
                 }
                 fclose($h);
-            }, 'sales-' . date('Y-m-d') . '.csv');
+            }, 'sales-' . BusinessTime::today() . '.csv');
         }
 
         if ($type === 'salespersons') {
@@ -579,7 +594,7 @@ class ReportController extends Controller
                     fputcsv($h, [$r['name'], $r['is_owner'] ? 'Owner' : 'Sales', $r['order_count'], $r['total_amount'], $r['avg_order_value']]);
                 }
                 fclose($h);
-            }, 'salespersons-' . date('Y-m-d') . '.csv');
+            }, 'salespersons-' . BusinessTime::today() . '.csv');
         }
 
         if ($type === 'margin') {
@@ -613,7 +628,7 @@ class ReportController extends Controller
                     fputcsv($h, [$r->product_name, $r->product_sku, $r->category_name, $r->qty, number_format($rev, 2, '.', ''), number_format($cost, 2, '.', ''), number_format($margin, 2, '.', ''), $pct]);
                 }
                 fclose($h);
-            }, 'margin-' . date('Y-m-d') . '.csv');
+            }, 'margin-' . BusinessTime::today() . '.csv');
         }
 
         if ($type === 'profit') {
@@ -660,26 +675,33 @@ class ReportController extends Controller
                     fputcsv($h, [$e->category, number_format((float) $e->total, 2, '.', '')]);
                 }
                 fclose($h);
-            }, 'profit-loss-' . date('Y-m-d') . '.csv');
+            }, 'profit-loss-' . BusinessTime::today() . '.csv');
         }
 
         abort(404);
     }
 
+    /**
+     * Orders M11: the shop's days, weeks and months (business time zone, IST) - from 00:00 to 05:30 IST "today" is already
+     * the new day. The bounds compare as they are with the date columns (order / purchase / expense date hold the shop's
+     * day); a timestamp column (created_at, UTC) compares with ->utc() copies of them.
+     */
     private function getDateRange(string $period, Request $request): array
     {
+        $now = fn () => BusinessTime::now();
+
         return match ($period) {
-            'today' => [now()->startOfDay(), now()->endOfDay()],
-            'last_7_days' => [now()->subDays(6)->startOfDay(), now()->endOfDay()],
-            'this_week' => [now()->startOfWeek(), now()->endOfWeek()],
-            'this_month' => [now()->startOfMonth(), now()->endOfMonth()],
-            'last_month' => [now()->subMonth()->startOfMonth(), now()->subMonth()->endOfMonth()],
-            'this_year' => [now()->startOfYear(), now()->endOfYear()],
+            'today' => [$now()->startOfDay(), $now()->endOfDay()],
+            'last_7_days' => [$now()->subDays(6)->startOfDay(), $now()->endOfDay()],
+            'this_week' => [$now()->startOfWeek(), $now()->endOfWeek()],
+            'this_month' => [$now()->startOfMonth(), $now()->endOfMonth()],
+            'last_month' => [$now()->subMonth()->startOfMonth(), $now()->subMonth()->endOfMonth()],
+            'this_year' => [$now()->startOfYear(), $now()->endOfYear()],
             'custom' => [
-                \Carbon\Carbon::parse($request->input('from', now()->startOfMonth()))->startOfDay(),
-                \Carbon\Carbon::parse($request->input('to', now()))->endOfDay(),
+                BusinessTime::parse((string) $request->input('from', $now()->startOfMonth()->toDateString()))->startOfDay(),
+                BusinessTime::parse((string) $request->input('to', $now()->toDateString()))->endOfDay(),
             ],
-            default => [now()->startOfMonth(), now()->endOfMonth()],
+            default => [$now()->startOfMonth(), $now()->endOfMonth()],
         };
     }
 }

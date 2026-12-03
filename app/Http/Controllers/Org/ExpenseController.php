@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Org;
 
 use App\Http\Controllers\Controller;
 use App\Models\Expense;
+use App\Support\BusinessTime;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -60,9 +61,10 @@ class ExpenseController extends Controller
             'summary' => [
                 'filtered_total' => $filteredTotal,
                 'by_category' => $byCategory,
+                // Orders M11: the shop's month (IST)
                 'this_month_total' => (float) $org->expenses()
-                    ->whereMonth('expense_date', now()->month)
-                    ->whereYear('expense_date', now()->year)
+                    ->whereMonth('expense_date', BusinessTime::now()->month)
+                    ->whereYear('expense_date', BusinessTime::now()->year)
                     ->sum('amount'),
             ],
         ]);
@@ -76,6 +78,7 @@ class ExpenseController extends Controller
         return Inertia::render('Org/Expenses/Form', [
             'stores' => $org->stores()->orderBy('name')->get(['id', 'name', 'slug']),
             'categories' => $org->expenses()->select('category')->distinct()->orderBy('category')->pluck('category'),
+            'today' => BusinessTime::today(), // Orders M11: the default date is the shop's day (IST)
         ]);
     }
 
@@ -114,6 +117,7 @@ class ExpenseController extends Controller
             'expense' => $expense,
             'stores' => $org->stores()->orderBy('name')->get(['id', 'name', 'slug']),
             'categories' => $org->expenses()->select('category')->distinct()->orderBy('category')->pluck('category'),
+            'today' => BusinessTime::today(), // Orders M11: the shop's day (IST), if the expense has no date
         ]);
     }
 

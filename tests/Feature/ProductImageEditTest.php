@@ -215,7 +215,7 @@ class ProductImageEditTest extends TestCase
         // The early check sees 3 + 2 = 5 (allowed). Right before the row is locked, another save adds a 4th image.
         $injected = false;
         DB::listen(function ($query) use (&$injected, $images, $concurrent) {
-            if (!$injected && DB::transactionLevel() > 0 && str_contains($query->sql, 'from "stores"')) {
+            if (!$injected && DB::transactionLevel() > 0 && str_contains($query->sql, 'from "store_locks"')) { // Store Lock A2: the catalog lock
                 $injected = true;
                 DB::table('products')->where('id', $this->shirt->id)->update(['images' => json_encode([...$images, $concurrent])]);
             }

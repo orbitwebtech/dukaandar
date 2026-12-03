@@ -1,0 +1,440 @@
+{
+    "_about": [
+        "Offers Phase 3 - shared by tests/Feature/OrderOfferTotalsParityTest.php (PHP) and tests/js/orderOfferTotals.test.mjs (JS).",
+        "PHP sets each case up with real offers, asks the real offers preview for the case's form (it must answer exactly \"preview\"), saves the form through the real controller with the preview's fingerprint (store(), and update() for an \"edit\") and expects exactly \"expected\" in the saved order (orders.subtotal / discount_amount / offer_discount_amount / tax_total / total, order_items.line_total / offer_discount_amount / tax_amount). For an edit it also checks that the edit page sends exactly \"page\".",
+        "JS feeds the same form and the same preview to resources/js/lib/orderTotals.js orderTotals({..., offers}) (through orderOffers.js keyPreviewResult() + offerTotalsInput()) and expects the same \"expected\"; for an edit also the totals the form shows before its first preview, from the saved order (seedFromSavedOrder), which must be the saved totals.",
+        "Products and offers are referenced by SKU / label (the ids differ between the two tests). Discounts in \"preview\" are the JSON numbers the preview sends (whole amounts come as whole numbers).",
+        "Every expected value was worked out by hand from the rules (engine: whole paise, each discount rounded half up once; save: OrderController store() / update() / applyLineTaxes() - GST after the order discount, shared over all lines by line total). Never edit them to make a test pass."
+    ],
+    "categories": ["Kurta", "Saree", "Dupatta", "Socks", "Lehenga"],
+    "catalog": {
+        "KURTA-A": { "name": "Kurta A", "price": 599, "category": "Kurta" },
+        "KURTA-B": { "name": "Kurta B", "price": 499, "category": "Kurta" },
+        "KURTA-C": { "name": "Kurta C", "price": 399, "category": "Kurta" },
+        "SAREE-1": { "name": "Saree One", "price": 1999, "category": "Saree" },
+        "DUPATTA": { "name": "Dupatta One", "price": 249.5, "category": "Dupatta" },
+        "SOCKS": { "name": "Socks", "price": 33.33, "category": "Socks" },
+        "BELT": { "name": "Belt", "price": 99.5, "category": null },
+        "GIFT": { "name": "Gift Box", "price": 150, "category": null },
+        "LEHENGA": { "name": "Lehenga", "category": "Lehenga", "variants": { "LEHENGA-RED": 2499, "LEHENGA-BLUE": 2999 } }
+    },
+    "offers": {
+        "KURTA20": { "name": "Kurta 20%", "type": "percent_off", "applies_to": "categories", "discount_value": 20, "targets": [{ "category": "Kurta" }] },
+        "KURTA125": { "name": "Kurta 12.5%", "type": "percent_off", "applies_to": "categories", "discount_value": 12.5, "targets": [{ "category": "Kurta" }] },
+        "SOCKS15": { "name": "Socks 15%", "type": "percent_off", "applies_to": "categories", "discount_value": 15, "targets": [{ "category": "Socks" }] },
+        "DUPATTA50": { "name": "Dupatta 50 off each", "type": "amount_off", "applies_to": "products", "discount_value": 50, "targets": [{ "sku": "DUPATTA" }] },
+        "B2G1": { "name": "Kurta Buy 2 Get 1", "type": "buy_x_get_y", "applies_to": "categories", "buy_qty": 2, "get_qty": 1, "get_applies_to": "same", "get_discount_percent": 100, "targets": [{ "category": "Kurta" }] },
+        "TIERS": { "name": "100 off 1000, 300 off 3000", "type": "amount_off", "applies_to": "order", "tiers": [{ "min_order_value": 1000, "discount_value": 100 }, { "min_order_value": 3000, "discount_value": 300 }] },
+        "TIERS300": { "name": "300 off 3000", "type": "amount_off", "applies_to": "order", "tiers": [{ "min_order_value": 3000, "discount_value": 300 }] },
+        "TIERS2000": { "name": "300 off 2000", "type": "amount_off", "applies_to": "order", "tiers": [{ "min_order_value": 2000, "discount_value": 300 }] },
+        "PCT10CAP": { "name": "10% off up to 150", "type": "percent_off", "applies_to": "order", "discount_value": 10, "max_discount": 150 },
+        "PCT75": { "name": "7.5% off the order", "type": "percent_off", "applies_to": "order", "discount_value": 7.5 },
+        "FREEBELT": { "name": "Free belt", "type": "order_reward", "applies_to": "order", "tiers": [{ "min_order_value": 999, "reward": "BELT", "reward_price": 0, "reward_qty": 1 }] },
+        "GIFT100": { "name": "Gift box for 100", "type": "order_reward", "applies_to": "order", "tiers": [{ "min_order_value": 1000, "reward": "GIFT", "reward_price": 100, "reward_qty": 1 }] },
+        "BLUE1999": { "name": "Blue lehenga for 1999", "type": "order_reward", "applies_to": "order", "tiers": [{ "min_order_value": 1500, "reward": "LEHENGA-BLUE", "reward_price": 1999, "reward_qty": 1 }] }
+    },
+    "coupons": {
+        "PCT125": { "type": "percent", "value": 12.5 }
+    },
+    "cases": [
+        {
+            "name": "Item percent offer on one line, exclusive, mixed GST (18% / 5%), with shipping",
+            "_hand": "Kurta A 2 x 599 = 1,198 less 20% (239.60) = 958.40; Saree 1,999. Subtotal 2,957.40. GST 958.40 x 18% = 172.512 + 1,999 x 5% = 99.95 = 272.462 -> 272.46. Total 2,957.40 + 272.46 + 49.50 shipping = 3,279.36.",
+            "incl": false,
+            "rates": { "KURTA-A": 18, "SAREE-1": 5 },
+            "offers": ["KURTA20"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": "49.50"
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 239.6, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "2957.40", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "272.46", "total": "3279.36",
+                    "lines": [
+                        { "line_total": "958.40", "offer_discount_amount": "239.60", "tax_amount": "172.51" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "99.95" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "Amount off each unit + an order discount offer by tiers (the 1,000 tier reached), inclusive 12%",
+            "_hand": "Dupatta 3 x 249.50 = 748.50 less 3 x 50 = 150 -> 598.50; Saree 1,999. Order value 2,597.50: the 1,000 tier (100 off), not the 3,000 one. GST included on 2,597.50 - 100 = 2,497.50 x 12/112 = 267.589 -> 267.59 (lines: 575.4586 x 12/112 = 61.66, 1,922.0414 x 12/112 = 205.93). Total 2,597.50 - 100 = 2,497.50.",
+            "incl": true,
+            "rates": { "DUPATTA": 12, "SAREE-1": 12 },
+            "offers": ["DUPATTA50", "TIERS"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "DUPATTA", "qty": 3, "unit_price": "249.50", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "DUPATTA50", "discount": 150, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": { "offer": "TIERS", "discount": 100 }
+                },
+                "expected": {
+                    "subtotal": "2597.50", "discount_amount": "0.00", "offer_discount_amount": "100.00", "tax_total": "267.59", "total": "2497.50",
+                    "lines": [
+                        { "line_total": "598.50", "offer_discount_amount": "150.00", "tax_amount": "61.66" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "205.93" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "Buy 2 Get 1 free (the cheapest unit) + a free reward line, exclusive, mixed GST (5% / 18% / 12%)",
+            "_hand": "3 Kurta units: Kurta C (399) free, the 2 Kurta A bought (0.00 off, on the offer); the Belt reward free (99.50 off) - order value 1,198 + 0 + 1,999 = 3,197 (reward line excluded) >= 999. Subtotal 1,198 + 0 + 0 + 1,999 = 3,197. GST 1,198 x 5% = 59.90 + 1,999 x 12% = 239.88 = 299.78. Total 3,496.78.",
+            "incl": false,
+            "rates": { "KURTA-A": 5, "KURTA-C": 5, "BELT": 18, "SAREE-1": 12 },
+            "offers": ["B2G1", "FREEBELT"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "KURTA-C", "qty": 1, "unit_price": "399", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "BELT", "qty": 1, "unit_price": "99.50", "line_discount_type": "flat", "line_discount_value": 0, "reward": true },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "B2G1", "discount": 0, "reward": false, "reward_units": 0 },
+                        { "offer": "B2G1", "discount": 399, "reward": false, "reward_units": 0 },
+                        { "offer": "FREEBELT", "discount": 99.5, "reward": true, "reward_units": 1 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "3197.00", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "299.78", "total": "3496.78",
+                    "lines": [
+                        { "line_total": "1198.00", "offer_discount_amount": "0.00", "tax_amount": "59.90" },
+                        { "line_total": "0.00", "offer_discount_amount": "399.00", "tax_amount": "0.00" },
+                        { "line_total": "0.00", "offer_discount_amount": "99.50", "tax_amount": "0.00" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "239.88" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "A reward at a special price + a capped percentage order discount offer, exclusive, mixed GST (5% / 12%)",
+            "_hand": "Order value 1,999 (the reward line excluded): 10% = 199.90, capped at 150. The Blue Lehenga 2,999 for 1,999 (the 1,500 tier): 1,000 off -> 1,999. Subtotal 3,998. GST after the 150 shared by line total (75 each): 1,924 x 5% = 96.20 + 1,924 x 12% = 230.88 = 327.08. Total 3,998 + 327.08 - 150 = 4,175.08.",
+            "incl": false,
+            "rates": { "SAREE-1": 5, "LEHENGA": 12 },
+            "offers": ["PCT10CAP", "BLUE1999"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "LEHENGA-BLUE", "qty": 1, "unit_price": "2999", "line_discount_type": "flat", "line_discount_value": 0, "reward": true }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 },
+                        { "offer": "BLUE1999", "discount": 1000, "reward": true, "reward_units": 1 }
+                    ],
+                    "order_offer": { "offer": "PCT10CAP", "discount": 150 }
+                },
+                "expected": {
+                    "subtotal": "3998.00", "discount_amount": "0.00", "offer_discount_amount": "150.00", "tax_total": "327.08", "total": "4175.08",
+                    "lines": [
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "96.20" },
+                        { "line_total": "1999.00", "offer_discount_amount": "1000.00", "tax_amount": "230.88" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "A 12.5% coupon with an item offer and a special-price reward: the coupon takes the order discount slot (D3), rounded coupon discount, exclusive, mixed GST",
+            "_hand": "Kurta A 958.40 (20% = 239.60 off), Saree 1,999, the Gift reward 150 for 100 (50 off). The 300-off-2,000 offer gives way to the coupon. Subtotal 3,057.40; coupon 12.5% = 382.175 -> 382.18. GST after it, shared by line total: (958.40 - 119.8016) x 18% = 150.9477 + (1,999 - 249.8783) x 5% = 87.4561 + (100 - 12.5002) x 12% = 10.5000 = 248.9038 -> 248.90. Total 3,057.40 + 248.90 - 382.18 = 2,924.12.",
+            "incl": false,
+            "rates": { "KURTA-A": 18, "SAREE-1": 5, "GIFT": 12 },
+            "offers": ["KURTA20", "TIERS2000", "GIFT100"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "GIFT", "qty": 1, "unit_price": "150", "line_discount_type": "flat", "line_discount_value": 0, "reward": true }
+                    ],
+                    "discount_type": "percent", "discount_value": 12.5, "coupon_code": "PCT125", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 239.6, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 },
+                        { "offer": "GIFT100", "discount": 50, "reward": true, "reward_units": 1 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "3057.40", "discount_amount": "382.18", "offer_discount_amount": "0.00", "tax_total": "248.90", "total": "2924.12",
+                    "lines": [
+                        { "line_total": "958.40", "offer_discount_amount": "239.60", "tax_amount": "150.95" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "87.46" },
+                        { "line_total": "100.00", "offer_discount_amount": "50.00", "tax_amount": "10.50" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "A manual line discount (R4: that line gets no item offer) and a manual flat order discount (D3), inclusive, mixed GST (12% / 5%)",
+            "_hand": "Kurta A 1,198 less its own 100 -> 1,098 (no offer); Kurta B 499 less 20% (99.80) -> 399.20; Saree 1,999. The 300-off-2,000 offer gives way to the manual 150. Subtotal 3,496.20. GST included after the 150 shared by line total: 12% lines (1,497.20 - 64.2355) x 12/112 = 153.5319, 5% line (1,999 - 85.7645) x 5/105 = 91.1065 -> 244.64. Total 3,496.20 - 150 = 3,346.20.",
+            "incl": true,
+            "rates": { "KURTA-A": 12, "KURTA-B": 12, "SAREE-1": 5 },
+            "offers": ["KURTA20", "TIERS2000"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": "100" },
+                        { "sku": "KURTA-B", "qty": 1, "unit_price": "499", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": "150", "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 },
+                        { "offer": "KURTA20", "discount": 99.8, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "3496.20", "discount_amount": "150.00", "offer_discount_amount": "0.00", "tax_total": "244.64", "total": "3346.20",
+                    "lines": [
+                        { "line_total": "1098.00", "offer_discount_amount": "0.00", "tax_amount": "112.60" },
+                        { "line_total": "399.20", "offer_discount_amount": "99.80", "tax_amount": "40.94" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "91.11" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "Rounding at half-paisa: 15% of 3 x 33.33, 12.5% of 499 and 7.5% off the order, inclusive 12% / 18%, with shipping",
+            "_hand": "Socks 99.99 x 15% = 14.9985 -> 15.00 -> 84.99; Kurta B 499 x 12.5% = 62.375 -> 62.38 -> 436.62. Order value 521.61 x 7.5% = 39.12075 -> 39.12. GST included after it, shared by line total: (84.99 - 6.3741) x 12/112 = 8.4231 + (436.62 - 32.7459) x 18/118 = 61.6079 = 70.031 -> 70.03. Total 521.61 - 39.12 + 40 shipping = 522.49.",
+            "incl": true,
+            "rates": { "SOCKS": 12, "KURTA-B": 18 },
+            "offers": ["SOCKS15", "KURTA125", "PCT75"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "SOCKS", "qty": 3, "unit_price": "33.33", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "KURTA-B", "qty": 1, "unit_price": "499", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": "40"
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "SOCKS15", "discount": 15, "reward": false, "reward_units": 0 },
+                        { "offer": "KURTA125", "discount": 62.38, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": { "offer": "PCT75", "discount": 39.12 }
+                },
+                "expected": {
+                    "subtotal": "521.61", "discount_amount": "0.00", "offer_discount_amount": "39.12", "tax_total": "70.03", "total": "522.49",
+                    "lines": [
+                        { "line_total": "84.99", "offer_discount_amount": "15.00", "tax_amount": "8.42" },
+                        { "line_total": "436.62", "offer_discount_amount": "62.38", "tax_amount": "61.61" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "Edit: a quantity change re-checks the offers on their saved terms (the live offer went to 25%); saved GST rates kept, exclusive",
+            "_hand": "Create: Kurta A 958.40 (239.60 off), Saree 2 x 1,999 = 3,998; order value 4,956.40 -> 300 off. GST after the 300 by line total: (958.40 - 58.0098) x 18% = 162.0702 + (3,998 - 241.9902) x 5% = 187.8005 = 349.87; total 4,956.40 + 349.87 - 300 = 5,006.27. Edit Kurta A 2 -> 3: its saved 20% (not today's 25%) = 359.40 -> 1,437.60; order value 5,435.60 -> the saved 300 off. GST at the saved 18% / 5%: (1,437.60 - 79.3436) x 18% = 244.4862 + (3,998 - 220.6564) x 5% = 188.8672 = 433.35; total 5,435.60 + 433.35 - 300 = 5,568.95.",
+            "incl": false,
+            "rates": { "KURTA-A": 18, "SAREE-1": 5 },
+            "offers": ["KURTA20", "TIERS300"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "SAREE-1", "qty": 2, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 239.6, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": { "offer": "TIERS300", "discount": 300 }
+                },
+                "expected": {
+                    "subtotal": "4956.40", "discount_amount": "0.00", "offer_discount_amount": "300.00", "tax_total": "349.87", "total": "5006.27",
+                    "lines": [
+                        { "line_total": "958.40", "offer_discount_amount": "239.60", "tax_amount": "162.07" },
+                        { "line_total": "3998.00", "offer_discount_amount": "0.00", "tax_amount": "187.80" }
+                    ]
+                }
+            },
+            "edit": {
+                "before": { "offers": { "KURTA20": { "discount_value": 25 } }, "rates": { "KURTA-A": 5, "SAREE-1": 12 } },
+                "page": {
+                    "prices_include_tax": false,
+                    "rates": { "BELT": "0.00", "DUPATTA": "0.00", "GIFT": "0.00", "KURTA-A": "5.00", "KURTA-B": "0.00", "KURTA-C": "0.00", "LEHENGA": "0.00", "SAREE-1": "12.00", "SOCKS": "0.00" },
+                    "discount_type": null, "discount_value": "0.00", "coupon_code": null, "shipping_cost": "0.00", "offer_discount_amount": "300.00",
+                    "items": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599.00", "line_discount_type": null, "line_discount_value": "0.00", "tax_rate": "18.00", "offer": "KURTA20", "offer_discount_amount": "239.60", "offer_units": 0, "is_reward": false },
+                        { "sku": "SAREE-1", "qty": 2, "unit_price": "1999.00", "line_discount_type": null, "line_discount_value": "0.00", "tax_rate": "5.00", "offer": null, "offer_discount_amount": "0.00", "offer_units": 0, "is_reward": false }
+                    ],
+                    "order_offers": [
+                        { "offer": "KURTA20", "kind": "item", "name": "Kurta 20%", "discount_amount": "239.60" },
+                        { "offer": "TIERS300", "kind": "order", "name": "300 off 3000", "discount_amount": "300.00" }
+                    ],
+                    "offers_active": true,
+                    "removed_offers": []
+                },
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 3, "unit_price": "599.00", "line_discount_type": "flat", "line_discount_value": "0.00" },
+                        { "sku": "SAREE-1", "qty": 2, "unit_price": "1999.00", "line_discount_type": "flat", "line_discount_value": "0.00" }
+                    ],
+                    "discount_type": "flat", "discount_value": "0.00", "coupon_code": "", "shipping_cost": "0.00"
+                },
+                "preview": {
+                    "kept": false,
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 359.4, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": { "offer": "TIERS300", "discount": 300 }
+                },
+                "expected": {
+                    "subtotal": "5435.60", "discount_amount": "0.00", "offer_discount_amount": "300.00", "tax_total": "433.35", "total": "5568.95",
+                    "lines": [
+                        { "line_total": "1437.60", "offer_discount_amount": "359.40", "tax_amount": "244.49" },
+                        { "line_total": "3998.00", "offer_discount_amount": "0.00", "tax_amount": "188.87" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "Edit with no changes keeps the saved offers (KEPT) after one was switched off; the inclusive order and its saved GST rates kept",
+            "_hand": "Create (inclusive): Kurta A 958.40 (239.60 off), the Belt reward free (99.50 off -> 0.00; order value 2,957.40 >= 999), Saree 1,999. Subtotal 2,957.40. GST included: 958.40 x 12/112 = 102.6857 + 0 + 1,999 x 5/105 = 95.1905 = 197.88. Total 2,957.40. Then Kurta 20% is switched off, the store goes exclusive and Kurta A to 18%: saved again unchanged, the offers and every amount stay as saved.",
+            "incl": true,
+            "rates": { "KURTA-A": 12, "BELT": 18, "SAREE-1": 5 },
+            "offers": ["KURTA20", "FREEBELT"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599", "line_discount_type": "flat", "line_discount_value": 0 },
+                        { "sku": "BELT", "qty": 1, "unit_price": "99.50", "line_discount_type": "flat", "line_discount_value": 0, "reward": true },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999", "line_discount_type": "flat", "line_discount_value": 0 }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 239.6, "reward": false, "reward_units": 0 },
+                        { "offer": "FREEBELT", "discount": 99.5, "reward": true, "reward_units": 1 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "2957.40", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "197.88", "total": "2957.40",
+                    "lines": [
+                        { "line_total": "958.40", "offer_discount_amount": "239.60", "tax_amount": "102.69" },
+                        { "line_total": "0.00", "offer_discount_amount": "99.50", "tax_amount": "0.00" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "95.19" }
+                    ]
+                }
+            },
+            "edit": {
+                "before": { "offers": { "KURTA20": { "active": false } }, "rates": { "KURTA-A": 18 }, "incl": false },
+                "page": {
+                    "prices_include_tax": true,
+                    "rates": { "BELT": "18.00", "DUPATTA": "0.00", "GIFT": "0.00", "KURTA-A": "18.00", "KURTA-B": "0.00", "KURTA-C": "0.00", "LEHENGA": "0.00", "SAREE-1": "5.00", "SOCKS": "0.00" },
+                    "discount_type": null, "discount_value": "0.00", "coupon_code": null, "shipping_cost": "0.00", "offer_discount_amount": "0.00",
+                    "items": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599.00", "line_discount_type": null, "line_discount_value": "0.00", "tax_rate": "12.00", "offer": "KURTA20", "offer_discount_amount": "239.60", "offer_units": 0, "is_reward": false },
+                        { "sku": "BELT", "qty": 1, "unit_price": "99.50", "line_discount_type": null, "line_discount_value": "0.00", "tax_rate": "18.00", "offer": "FREEBELT", "offer_discount_amount": "99.50", "offer_units": 1, "is_reward": true },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999.00", "line_discount_type": null, "line_discount_value": "0.00", "tax_rate": "5.00", "offer": null, "offer_discount_amount": "0.00", "offer_units": 0, "is_reward": false }
+                    ],
+                    "order_offers": [
+                        { "offer": "KURTA20", "kind": "item", "name": "Kurta 20%", "discount_amount": "239.60" },
+                        { "offer": "FREEBELT", "kind": "reward", "name": "Free belt", "discount_amount": "99.50" }
+                    ],
+                    "offers_active": true,
+                    "removed_offers": []
+                },
+                "form": {
+                    "rows": [
+                        { "sku": "KURTA-A", "qty": 2, "unit_price": "599.00", "line_discount_type": "flat", "line_discount_value": "0.00" },
+                        { "sku": "BELT", "qty": 1, "unit_price": "99.50", "line_discount_type": "flat", "line_discount_value": "0.00", "reward": true },
+                        { "sku": "SAREE-1", "qty": 1, "unit_price": "1999.00", "line_discount_type": "flat", "line_discount_value": "0.00" }
+                    ],
+                    "discount_type": "flat", "discount_value": "0.00", "coupon_code": "", "shipping_cost": "0.00"
+                },
+                "preview": {
+                    "kept": true,
+                    "lines": [
+                        { "offer": "KURTA20", "discount": 239.6, "reward": false, "reward_units": 0 },
+                        { "offer": "FREEBELT", "discount": 99.5, "reward": true, "reward_units": 1 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "2957.40", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "197.88", "total": "2957.40",
+                    "lines": [
+                        { "line_total": "958.40", "offer_discount_amount": "239.60", "tax_amount": "102.69" },
+                        { "line_total": "0.00", "offer_discount_amount": "99.50", "tax_amount": "0.00" },
+                        { "line_total": "1999.00", "offer_discount_amount": "0.00", "tax_amount": "95.19" }
+                    ]
+                }
+            }
+        },
+        {
+            "name": "A line discount under half a paisa is no manual discount to the engine: 0.01% of 33.33 keeps the Socks offer, 0.01% of 499 (5 paise) is one (R4); exclusive, mixed GST (12% / 5%)",
+            "_hand": "Socks 33.33 less 0.01% = 0.003333 (under half a paisa: the engine sees 0.00, so the line can take an item offer): 15% of 33.33 = 4.9995 -> 5.00 off; saved line 33.33 - 0.003333 - 5.00 = 28.326667 -> 28.33. Kurta B 499 less 0.01% = 0.0499 (5 paise): a manual discount, so no item offer (R4); saved line 498.9501 -> 498.95. Subtotal 527.276767 -> 527.28. GST on the rounded lines: 28.33 x 12% = 3.3996 + 498.95 x 5% = 24.9475 = 28.3471 -> 28.35 (lines 3.40, 24.95). Total 527.276767 + 28.35 = 555.626767 -> 555.63.",
+            "incl": false,
+            "rates": { "SOCKS": 12, "KURTA-B": 5 },
+            "offers": ["SOCKS15", "KURTA20"],
+            "create": {
+                "form": {
+                    "rows": [
+                        { "sku": "SOCKS", "qty": 1, "unit_price": "33.33", "line_discount_type": "percent", "line_discount_value": "0.01" },
+                        { "sku": "KURTA-B", "qty": 1, "unit_price": "499", "line_discount_type": "percent", "line_discount_value": "0.01" }
+                    ],
+                    "discount_type": "flat", "discount_value": 0, "coupon_code": "", "shipping_cost": 0
+                },
+                "preview": {
+                    "lines": [
+                        { "offer": "SOCKS15", "discount": 5, "reward": false, "reward_units": 0 },
+                        { "offer": null, "discount": 0, "reward": false, "reward_units": 0 }
+                    ],
+                    "order_offer": null
+                },
+                "expected": {
+                    "subtotal": "527.28", "discount_amount": "0.00", "offer_discount_amount": "0.00", "tax_total": "28.35", "total": "555.63",
+                    "lines": [
+                        { "line_total": "28.33", "offer_discount_amount": "5.00", "tax_amount": "3.40" },
+                        { "line_total": "498.95", "offer_discount_amount": "0.00", "tax_amount": "24.95" }
+                    ]
+                }
+            }
+        }
+    ]
+}

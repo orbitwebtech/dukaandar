@@ -8,6 +8,7 @@ use App\Models\CouponIssuance;
 use App\Models\Customer;
 use App\Models\Store;
 use App\Services\CouponService;
+use App\Support\BusinessTime;
 use App\Support\WhatsappNumber;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -234,6 +235,6 @@ class CustomerController extends Controller
             }
 
             fclose($handle);
-        }, 'customers-' . date('Y-m-d') . '.csv');
+        }, 'customers-' . BusinessTime::today() . '.csv');
     }
 }

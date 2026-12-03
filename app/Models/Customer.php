@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\SerializesDateOnly;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -15,6 +16,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 class Customer extends Model
 {
     use SoftDeletes;
+    use SerializesDateOnly;
+
+    // Orders M11: date-only columns sent to the browser as the plain stored day (Concerns\SerializesDateOnly)
+    protected array $dateOnlyAttributes = ['birthdate', 'anniversary', 'last_order_date'];
 
     protected $fillable = [
         'store_id', 'name', 'whatsapp', 'city', 'address', 'birthdate', 'anniversary', 'size_pref',

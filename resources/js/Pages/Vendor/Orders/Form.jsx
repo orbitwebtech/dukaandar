@@ -1,5 +1,5 @@
 import { Head, Link, useForm, router, usePage } from '@inertiajs/react';
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, useContext } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import SkuTag from '@/Components/SkuTag';
 import { useStorePath } from '@/lib/storePath';
@@ -12,7 +12,7 @@ import PhoneInput from '@/Components/PhoneInput';
 import { splitPhone, combinePhone, DEFAULT_DIAL } from '@/lib/countryCodes';
 import { customerMatches } from '@/lib/customerSearch';
 import { rowErrorMessages, customerStepError, unhandledErrorMessages } from '@/lib/orderFormErrors';
-import { orderTotals, cleanOrderLine, lineAmount, round2 } from '@/lib/orderTotals';
+import { orderTotals, lineAmount, round2 } from '@/lib/orderTotals';
 import { orderDiscountError } from '@/lib/discountLimits';
 import { initialCouponDiscount, discountForCouponCode, isCouponDiscountLocked, normalizeCode, activeCouponFor, isOriginalCouponCode, pendingCouponCode, couponSuccessMessage } from '@/lib/couponDiscount';
 import { Plus, Trash2, UserPlus, ShoppingCart, X, Camera, Percent } from 'lucide-react';
@@ -21,6 +21,13 @@ import Modal from '@/Components/Modal';
 import { statusOptions, statusChangeConfirmation } from '@/lib/orderStatus';
 import { lineStock, stockHint } from '@/lib/orderStock';
 import ProductThumb, { ThumbLabel } from '@/Components/Products/ProductThumb';
+import OffersPanel, { OrderOffersContext, useOfferPreview } from '@/Components/Orders/OffersPanel';
+import {
+    offersLive as offersAreLive, offerPreviewBody, offerTotalsInput, offerRowsInfo, offersPanelModel, offerPayloadFields, submittedItems, submitGate,
+    seedFromSavedOrder, rewardRow, scannerTarget, usedVariantIds as usedVariantIdsFor, orderDiscountNote, totalChangedNotice, ownTakenByStockKey, offerIdList,
+    shownOfferResult, savedRewardName,
+} from '@/lib/orderOffers';
+import { dateOnly, localToday } from '@/lib/dates';
 
 // P5: product picker options show the Main Image (display only)
 const productOptionLabel = (option) => <ThumbLabel src={option.product?.main_image} label={option.label} />;
@@ -52,14 +59,18 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
     const [discountOpen, setDiscountOpen] = useState(
         Number(item.line_discount_value || 0) > 0
     );
+    // Offers Phase 3: this row's offer (the OffersPanel.jsx context - the props stay as they are): the discount counted in the
+    // totals, the offer's name, the reward offer's name, the offers check's errors for it and the quantity that fixes a reward line
+    const offerRows = useContext(OrderOffersContext);
+    const rowOffer = offerRows?.rows?.[item._key] ?? null;
+    const isReward = !!item.reward;
 
     const selectedProduct = products.find((p) => p.id === item.product_id);
     const isVariable = selectedProduct?.type === 'variable' && selectedProduct?.variants?.length > 0;
     const selectedVariant = isVariable ? selectedProduct.variants.find(v => v.id === item.variant_id) : null;
 
-    const usedVariantIds = allItems
-        .filter(other => other._key !== item._key && other.product_id === item.product_id && other.variant_id)
-        .map(other => other.variant_id);
+    // Offers Phase 3: only rows with the same reward mark hide each other's variants (a variant can be a reward and a normal line)
+    const usedVariantIds = usedVariantIdsFor(allItems, item);
     const variantOptions = isVariable
         ? selectedProduct.variants
             .filter(v => v.id === item.variant_id || !usedVariantIds.includes(v.id))
@@ -67,6 +78,9 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
         : [];
 
     const lineTotal = round2(lineAmount(item)); // N1: rounded like the saved line_total
+    // Offers Phase 3: an item offer / special price comes off the line (C4) - the total after it; the one before it struck through
+    const offerDiscount = rowOffer?.discount ?? 0;
+    const netLineTotal = offerDiscount > 0 ? round2(Math.max(0, lineAmount(item) - offerDiscount)) : lineTotal;
 
     // M6: stock on hand, the units other Confirmed orders reserve (from the server) and what is available for this order -
     // a hint only: the server checks (and never refuses an edit for quantities it does not add). An edited delivered order
@@ -83,7 +97,9 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
 
     // H3: the server's errors for this row (stock, quantity, product, price, discount), shown under the row. A variable
     // product's variant picker shows its own error, and an empty row's product picker its own - not repeated here.
-    const rowMessages = rowErrorMessages(allErrors, idx, !item.product_id ? ['product_id'] : (isVariable ? ['variant_id'] : []));
+    // Offers Phase 3: plus the offers check's errors for this row (a reward line the order doesn't earn, or not all of it), once each
+    const rowMessages = [...new Set([...rowErrorMessages(allErrors, idx, !item.product_id ? ['product_id'] : (isVariable ? ['variant_id'] : [])),
+        ...(rowOffer?.errors ?? [])])];
     const rowErrorList = (className) => rowMessages.length > 0 && (
         <div data-row-errors className={`space-y-0.5 ${className}`}>
             {rowMessages.map((m) => <p key={m} className="text-xs text-red-600">{m}</p>)}
@@ -127,9 +143,15 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                 {/* Product info */}
                 <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-gray-900 truncate">{selectedProduct?.name || 'Unknown product'}<SkuTag sku={selectedProduct?.sku} /></p>
+                    {isReward && (
+                        <span data-reward-badge className="mt-0.5 inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                            Reward · {rowOffer?.rewardName || item._rewardName || 'offer'}
+                        </span>
+                    )}
                     {isVariable && (
                         <div className="mt-0.5">
-                            {variantOptions.length > 1 || !selectedVariant ? (
+                            {/* Offers Phase 3: a reward row's item is the reward's - shown, not picked */}
+                            {!isReward && (variantOptions.length > 1 || !selectedVariant) ? (
                                 <select
                                     value={item.variant_id || ''}
                                     onChange={(e) => handleVariantChange(item._key, variantOptions.find(o => String(o.value) === e.target.value), item.product_id)}
@@ -150,6 +172,11 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                         <p className={`text-[10px] mt-0.5 ${outOfStock ? 'text-red-600 font-medium' : overStock ? 'text-amber-600 font-medium' : 'text-gray-400'}`}>
                             {hint.text}
                         </p>
+                    )}
+                    {!isReward && rowOffer?.offerName && (
+                        <span data-offer-badge className="mt-0.5 inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                            {rowOffer.offerName}{offerDiscount > 0 ? ` −${formatCurrency(offerDiscount)}` : ''}
+                        </span>
                     )}
                 </div>
 
@@ -182,16 +209,22 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
                     </div>
                     <div className="flex flex-col items-end ml-1">
                         <span className="text-[9px] text-gray-400 uppercase">Total</span>
-                        <span className="text-sm font-semibold text-gray-900 px-1 py-1">{formatCurrency(lineTotal)}</span>
+                        {offerDiscount > 0 && (
+                            <span data-line-gross className="text-[10px] leading-none text-gray-400 line-through">{formatCurrency(lineTotal)}</span>
+                        )}
+                        <span className="text-sm font-semibold text-gray-900 px-1 py-1">{formatCurrency(netLineTotal)}</span>
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => setDiscountOpen(o => !o)}
-                        className={`mt-3 rounded p-1 ${discountOpen ? 'text-primary-600 bg-primary-50' : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100'}`}
-                        title="Toggle line discount"
-                    >
-                        <Percent className="h-3.5 w-3.5" />
-                    </button>
+                    {/* Offers Phase 3: a reward line has no line discount (R4) */}
+                    {!isReward && (
+                        <button
+                            type="button"
+                            onClick={() => setDiscountOpen(o => !o)}
+                            className={`mt-3 rounded p-1 ${discountOpen ? 'text-primary-600 bg-primary-50' : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100'}`}
+                            title="Toggle line discount"
+                        >
+                            <Percent className="h-3.5 w-3.5" />
+                        </button>
+                    )}
                     {canRemove && (
                         <button
                             type="button"
@@ -207,7 +240,29 @@ function ItemRow({ item, idx, products, productOptions, allItems, allErrors, upd
 
             {rowErrorList('mt-1 ml-7')}
 
-            {discountOpen && (
+            {/* Offers Phase 3: one-click fixes for a reward line the order doesn't earn (or not all of it) */}
+            {isReward && (rowOffer?.errors?.length > 0 || allErrors[`items.${idx}.reward`]) && (
+                <div data-reward-fixes className="mt-1 ml-7 flex flex-wrap gap-2">
+                    {rowOffer?.fixQty && (
+                        <button type="button" onClick={() => updateItem(item._key, { qty: rowOffer.fixQty })}
+                            className="rounded border border-gray-300 bg-white px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                            Set quantity to {rowOffer.fixQty}
+                        </button>
+                    )}
+                    <button type="button" onClick={() => updateItem(item._key, { reward: false })}
+                        className="rounded border border-gray-300 bg-white px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                        Make normal line
+                    </button>
+                    {canRemove && (
+                        <button type="button" onClick={() => removeItem(item._key)}
+                            className="rounded border border-red-200 bg-white px-2 py-0.5 text-xs font-medium text-red-600 hover:bg-red-50">
+                            Remove
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {discountOpen && !isReward && (
                 <div className="mt-2 ml-7 flex items-center gap-2 pt-2 border-t border-gray-100">
                     <span className="text-[10px] text-gray-500 uppercase">Line Discount</span>
                     <select
@@ -239,27 +294,38 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
 
     const buildInitialItems = () => {
         if (isEdit && order.items?.length) {
-            return order.items.map((item) => ({
-                _key: makeKey(),
-                product_id: item.product_id,
-                variant_id: item.variant_id || null,
-                qty: item.qty,
-                unit_price: item.unit_price,
-                line_discount_type: item.line_discount_type || 'flat',
-                line_discount_value: item.line_discount_value || 0,
-            }));
+            return order.items.map((item) => {
+                // Offers Phase 3: the saved reward offer's name - the row's badge keeps it once an answer no longer names it
+                const rewardName = savedRewardName(order, item);
+                return {
+                    _key: makeKey(),
+                    product_id: item.product_id,
+                    variant_id: item.variant_id || null,
+                    qty: item.qty,
+                    unit_price: item.unit_price,
+                    line_discount_type: item.line_discount_type || 'flat',
+                    line_discount_value: item.line_discount_value || 0,
+                    ...(item.is_reward ? { reward: true } : {}), // Offers Phase 3: a line added as an offer's reward stays one
+                    ...(rewardName ? { _rewardName: rewardName } : {}),
+                };
+            });
         }
         return [emptyItem()];
     };
+    // Offers Phase 3: built once - an edited order's saved offers are shown on these rows (by key) before its first offers check
+    const [initialItems] = useState(buildInitialItems);
+    // Orders M11: the shop's day (IST) from the server - the new order's default date
+    const businessToday = usePage().props.today;
 
     const { data, setData, post, put, processing, errors } = useForm({
         customer_id: order?.customer_id || null,
         sales_user_id: order?.sales_user_id ?? defaultSalesUserId ?? '',
         new_customer: { name: '', whatsapp: '' },
+        // Orders M11: the saved day exactly as stored (read as text, never moved through a UTC Date); a new order: the shop's day
         order_date: order?.order_date
-            ? new Date(order.order_date).toISOString().split('T')[0]
-            : new Date().toISOString().split('T')[0],
-        items: buildInitialItems(),
+            ? dateOnly(order.order_date)
+            : (dateOnly(businessToday) || localToday()),
+        items: initialItems,
         discount_type: order?.discount_type || 'flat',
         discount_value: order?.discount_value || 0,
         shipping_cost: order?.shipping_cost || 0,
@@ -304,6 +370,58 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     const discountInputRef = useRef(null); // H1: the Order Discount value field - focused when its check stops a save
     const allErrors = { ...pageErrors, ...errors };
     const otherErrors = unhandledErrorMessages(allErrors); // H3: shown near the Create / Update button
+
+    // ---- Offers Phase 3 ----
+    // The form checks the offers (the offers preview, App\Services\OrderOfferPricing - the save's own pricing) only while they
+    // are live: the store may run some (offersActive), the edited order has saved or removed offers, or a save was refused
+    // because the offers changed (Q9). While not live nothing is asked and a save sends exactly what it always sent.
+    const { offersActive = false, removedOffers: savedRemovedOffers = [], offersFingerprint = null } = usePage().props;
+    const rawPageErrors = usePage().props.errors;
+    const [offersForcedLive, setOffersForcedLive] = useState(false);
+    const offersLive = offersForcedLive
+        || offersAreLive({ offersActive, order: isEdit ? order : null, removedOffers: savedRemovedOffers, offersError: allErrors.offers });
+    const [removedOfferIds, setRemovedOfferIds] = useState(() => offerIdList((savedRemovedOffers ?? []).map((r) => r.offer_id)));
+    const [removedOfferNames, setRemovedOfferNames] = useState(() => Object.fromEntries((savedRemovedOffers ?? []).map((r) => [r.offer_id, r.name])));
+    const [recheckOffers, setRecheckOffers] = useState(false);
+    const [offersSeed] = useState(() => (isEdit ? seedFromSavedOrder(order, initialItems) : null)); // the saved offers, before any check
+    const offersBody = useMemo(() => offerPreviewBody({
+        items: data.items, couponCode: data.coupon_code, discountType: data.discount_type, discountValue: data.discount_value,
+        removedOfferIds, recheck: recheckOffers, status: data.status,
+    }), [data.items, data.coupon_code, data.discount_type, data.discount_value, removedOfferIds, recheckOffers, data.status]);
+    const offerPreview = useOfferPreview({
+        live: offersLive,
+        url: isEdit ? url('/orders/' + order.id + '/offers-preview') : url('/orders/offers-preview'),
+        body: offersBody,
+        submitting,
+        checkAtStart: isEdit, // an edit's panel fills at once; a new order is checked once its form changes
+    });
+    // Fresh: the answer about the form as it is counts (it came while the form was as it is, or the form came back to a state
+    // checked at most 30 s before - lib/orderOffers.js answerCounts(); older ones are asked about again) - or nothing changed
+    // since the page opened and the edit page sent the fingerprint of the saved offers (until a save is refused for its
+    // offers). Failed: the check of the form as it is failed.
+    const offersStartKey = useRef(offerPreview.bodyKey).current;
+    const [offersStartUsable, setOffersStartUsable] = useState(true);
+    const offersAnswer = offerPreview.answer;
+    const freshOffers = offersAnswer?.ok && offersAnswer.key === offerPreview.bodyKey ? offersAnswer.result : null;
+    const offersUnchanged = offersStartUsable && typeof offersFingerprint === 'string' && offerPreview.bodyKey === offersStartKey;
+    const offersFresh = !!freshOffers || offersUnchanged;
+    const offersFailed = !!offersAnswer && !offersAnswer.ok && offersAnswer.key === offerPreview.bodyKey;
+    const offersBlocked = offersFailed && !offersUnchanged;
+    const offersFingerprintNow = freshOffers ? freshOffers.fingerprint : (offersUnchanged ? offersFingerprint : null);
+    // What the form shows: the good answer about the form as it is, else the newest one (a newer check is on its way), else the
+    // edited order's saved offers. While the edit page is as it opened (its save goes at once with the page's fingerprint of the
+    // saved offers - the KEPT path), only an answer about the form as it is, else the saved offers: never another state's answer
+    const shownOffers = shownOfferResult({
+        live: offersLive, shown: offerPreview.shown, bodyKey: offerPreview.bodyKey, unchanged: offersUnchanged, seed: offersSeed,
+    });
+
+    // A save refused because the offers changed: offers are live from now on, and checked again at once
+    useEffect(() => {
+        if (!rawPageErrors?.offers) return;
+        setOffersForcedLive(true);
+        setOffersStartUsable(false);
+        offerPreview.invalidate();
+    }, [rawPageErrors]);
 
     // Reset coupon validation if code or customer changes
     useEffect(() => {
@@ -377,10 +495,8 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             // captured when the modal opened.
             setData((prev) => {
                 const items = Array.isArray(prev.items) ? prev.items : [];
-                const existing = items.find(it =>
-                    it.product_id === json.product_id &&
-                    (it.variant_id ?? null) === (json.variant_id ?? null)
-                );
+                // Offers Phase 3: a scan bumps a normal row of the item - never a reward row
+                const existing = scannerTarget(items, json.product_id, json.variant_id);
                 if (existing) {
                     return {
                         ...prev,
@@ -410,6 +526,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             });
 
             setScanFeedback({ type: 'success', text: 'Product added successfully' });
+            offerPreview.checkNow(); // Offers Phase 3: a scan is checked at once (even when it only bumps a quantity)
         } catch (err) {
             console.error('Scan handler error:', err);
             setScanFeedback({ type: 'error', text: 'Lookup failed: ' + (err?.message || 'unknown') });
@@ -490,6 +607,9 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
         return m;
     }, [products]);
 
+    // Offers Phase 3: with the offers shown - item offers and special prices come off their lines, the order-discount offer off
+    // the order while there is no coupon / manual discount (D3); null while offers are not live (the totals of before)
+    const offersInput = offersLive ? offerTotalsInput(data.items, shownOffers) : null;
     const totals = orderTotals({
         items: data.items,
         productById,
@@ -499,8 +619,48 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
         discountValue: data.discount_value,
         couponCode: data.coupon_code,
         shippingCost: data.shipping_cost,
+        offers: offersInput,
     });
-    const subtotal = totals.rawSubtotal; // unrounded: the coupon check below sends it, as before
+    const subtotal = totals.rawSubtotal; // unrounded: the coupon check below sends it, as before (Offers Phase 3: after item offers)
+
+    // ---- Offers Phase 3: the rows' offers, the offers panel and its actions ----
+    const offerRowsContext = { rows: offersLive ? offerRowsInfo(data.items, shownOffers, offersInput) : {} };
+    const removedOffersShown = removedOfferIds.map((id) => ({
+        offer_id: id,
+        name: shownOffers?.removed_offers?.find((r) => Number(r.offer_id) === id)?.name ?? removedOfferNames[id] ?? shownOffers?.offer_names?.[id] ?? 'Offer',
+    }));
+    const offersModel = offersLive ? offersPanelModel({
+        result: shownOffers,
+        removedOffers: removedOffersShown,
+        isEdit,
+        recheck: recheckOffers,
+        items: data.items,
+        productById,
+        reservedStock: reservedStock ?? {},
+        ownTaken: isEdit ? ownTakenByStockKey(order, productById) : {},
+        needsStock: data.status !== 'cancelled',
+    }) : null;
+    // D3: the note under Order Discount - the order-discount offer in the slot, or the ones a coupon / manual discount keeps out
+    const offerDiscountNote = offersLive ? orderDiscountNote({
+        result: shownOffers, slotTaken: !!data.coupon_code || (parseFloat(data.discount_value) || 0) > 0, format: formatCurrency,
+    }) : null;
+
+    const removeOffer = (offerId, name) => {
+        setRemovedOfferNames((names) => ({ ...names, [offerId]: name }));
+        setRemovedOfferIds((ids) => offerIdList([...ids, offerId]));
+    };
+    const restoreOffer = (offerId) => setRemovedOfferIds((ids) => ids.filter((id) => id !== offerId));
+    // Add reward: the reward item at its regular price, marked as a reward (the special price comes off as the offer's discount),
+    // in the empty row if there is one (like a scan), else a new row - checked at once
+    const addRewardRow = (suggestion, offerName) => {
+        const row = rewardRow(suggestion, productById);
+        if (!row) return;
+        const emptyIdx = data.items.findIndex((it) => !it.product_id);
+        const newRow = { _key: emptyIdx >= 0 ? data.items[emptyIdx]._key : makeKey(), ...row, _rewardName: offerName };
+        setData('items', emptyIdx >= 0 ? data.items.map((it, i) => (i === emptyIdx ? newRow : it)) : [...data.items, newRow]);
+        offerPreview.checkNow();
+    };
+    const retryOffers = () => offerPreview.checkNow('force');
 
     // H1: a manual order discount over 100 % or over the subtotal - its message is shown under the field and stops the save
     // (the server refuses it too). Never with a coupon: the fields then hold the coupon's terms.
@@ -518,7 +678,24 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
         rawSubtotal: subtotal,
         hasCouponError: !!pageErrors.coupon_code && pageErrors !== couponState.errorsAtApply,
     });
-    const handleCheckCoupon = async () => {
+    // Offers Phase 3: Apply sends the subtotal after the item offers and special prices - so it first waits for the offers check
+    // of the form as it is (a failed check doesn't hold it up: the save stays blocked until the offers are checked anyway)
+    const [couponWaitsForOffers, setCouponWaitsForOffers] = useState(false);
+    const handleCheckCoupon = () => {
+        if (!canCheckCoupon || couponChecking || couponWaitsForOffers || isOrderOwnCoupon) return; // N10 (D6): never for the order's own coupon
+        if (offersLive && !offersFresh && !offersFailed) {
+            setCouponWaitsForOffers(true);
+            offerPreview.checkNow();
+            return;
+        }
+        applyCoupon();
+    };
+    useEffect(() => {
+        if (!couponWaitsForOffers || (!offersFresh && !offersFailed)) return;
+        setCouponWaitsForOffers(false);
+        applyCoupon();
+    }, [couponWaitsForOffers, offersFresh, offersFailed]);
+    const applyCoupon = async () => {
         if (!canCheckCoupon || couponChecking || isOrderOwnCoupon) return; // N10 (D6): never for the order's own coupon
         const code = data.coupon_code; // N2: the code this answer is about
         setCouponChecking(true);
@@ -557,6 +734,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                 // N2: this coupon is now in charge of the discount (locked; removed again if its code is removed)
                 setCouponDiscount({ code: normalizeCode(code), type: json.discount_type, value: json.discount_value });
                 setRemovedCouponCode(null);
+                offerPreview.checkNow(); // Offers Phase 3: a coupon applied is checked at once
             }
         } catch (err) {
             setCouponState({ status: 'invalid', message: 'Could not verify coupon — try again.' });
@@ -566,8 +744,20 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
     };
 
     // ---- Submit ----
+    // Offers Phase 3, the save gate: a save goes with the offers the form shows, checked for the form as it is (or, nothing changed
+    // since the page opened, the edit page's fingerprint of the saved offers). Not checked yet: the save waits for the check; the
+    // check changed the grand total meanwhile: not saved, a notice asks to check it; the check failed: blocked until Retry works.
+    const [offersGateNotice, setOffersGateNotice] = useState(null);
+    const [offersGateBlocked, setOffersGateBlocked] = useState(false);
+    const [saveWaitsForOffers, setSaveWaitsForOffers] = useState(null); // { shownTotal } while a save waits for the check
+    const approvedOffersFingerprint = useRef(null); // the fingerprint of the offers the save goes with
+    useEffect(() => {
+        if (!offersBlocked) setOffersGateBlocked(false); // the check worked again: the blocked save's box goes (Save is clicked again)
+    }, [offersBlocked]);
+
     const handleSubmit = (e) => {
         e.preventDefault();
+        setOffersGateNotice(null);
 
         // L4: a typed coupon code that was never applied would be applied by the server without the totals showing it
         if (couponPending) {
@@ -582,6 +772,24 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             return;
         }
 
+        if (offersLive) {
+            const gate = submitGate({ fresh: offersFresh, failed: offersBlocked, shownTotal: totals.grandTotal, total: totals.grandTotal });
+            if (gate === 'failed') {
+                setOffersGateBlocked(true);
+                return;
+            }
+            if (gate === 'wait') {
+                setSaveWaitsForOffers({ shownTotal: totals.grandTotal });
+                offerPreview.checkNow();
+                return;
+            }
+            approvedOffersFingerprint.current = offersFingerprintNow;
+        }
+
+        continueSave();
+    };
+
+    const continueSave = () => {
         // M5: an edit that changes the order's status is confirmed first (the box lists what the change will do)
         if (isEdit && data.status !== order.status) {
             setStatusConfirmOpen(true);
@@ -590,6 +798,24 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
 
         submitOrder();
     };
+
+    // Offers Phase 3: a save that waited for the offers check goes on once the check of the form as it is has answered
+    useEffect(() => {
+        if (!saveWaitsForOffers) return;
+        const gate = submitGate({ fresh: offersFresh, failed: offersBlocked, shownTotal: saveWaitsForOffers.shownTotal, total: totals.grandTotal });
+        if (gate === 'wait') return;
+        setSaveWaitsForOffers(null);
+        if (gate === 'failed') {
+            setOffersGateBlocked(true);
+            return;
+        }
+        if (gate === 'changed') {
+            setOffersGateNotice(totalChangedNotice(formatCurrency(totals.grandTotal)));
+            return;
+        }
+        approvedOffersFingerprint.current = offersFingerprintNow;
+        continueSave();
+    }, [saveWaitsForOffers, offersFresh, offersBlocked, totals.grandTotal]);
 
     const confirmStatusAndSubmit = () => {
         setStatusConfirmOpen(false);
@@ -613,7 +839,8 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
 
     const submitOrder = () => {
         // Clean items: strip _key, ensure proper types for backend (N1: the same cleaning, now shared with the totals preview)
-        const cleanedItems = data.items.map(cleanOrderLine);
+        // Offers Phase 3: plus reward: true on a reward line while offers are live (else exactly as before)
+        const cleanedItems = submittedItems(data.items, offersLive);
 
         const payload = {
             customer_id: showNewCustomer ? null : data.customer_id,
@@ -630,6 +857,10 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
             coupon_code: data.coupon_code || null,
             status: data.status || 'confirmed',
             order_version: isEdit ? data.order_version : undefined, // M3
+            // Offers Phase 3: the fingerprint of the offers shown (Q9), the removed offers (C3) and "Re-check offers" - none of them
+            // while offers are not live (the payload of before)
+            ...offerPayloadFields({ live: offersLive, fingerprint: approvedOffersFingerprint.current ?? offersFingerprintNow,
+                removedOfferIds, recheck: recheckOffers }),
         };
 
         const target = isEdit ? url(`/orders/${order.id}`) : url('/orders');
@@ -797,6 +1028,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                         <p className="mt-1.5 text-[11px] text-gray-500">USB scanner: just scan — it'll type the code and submit automatically. Tablet: tap Camera.</p>
                     </div>
 
+                    <OrderOffersContext.Provider value={offerRowsContext /* Offers Phase 3: each row's offer */}>
                     <div className="space-y-2">
                         {data.items.map((item, idx) => (
                             <ItemRow
@@ -820,6 +1052,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                             />
                         ))}
                     </div>
+                    </OrderOffersContext.Provider>
 
                     <button
                         type="button"
@@ -829,6 +1062,24 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                         <Plus className="h-4 w-4" />
                         Add Another Product
                     </button>
+
+                    {/* Offers Phase 3: the order's offers (only while offers are live) */}
+                    {offersModel && (
+                        <OffersPanel
+                            model={offersModel}
+                            format={formatCurrency}
+                            loading={offerPreview.loading}
+                            checked={!!shownOffers}
+                            offersError={allErrors.offers ?? null}
+                            previewError={offersFailed ? offersAnswer.kind : null}
+                            onRemove={removeOffer}
+                            onRestore={restoreOffer}
+                            onAddReward={addRewardRow}
+                            onRecheck={() => setRecheckOffers(true)}
+                            onUndoRecheck={() => setRecheckOffers(false)}
+                            onRetry={retryOffers}
+                        />
+                    )}
                 </Card>
 
                 </div>{/* /left column */}
@@ -907,6 +1158,11 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                 {discountLocked && (
                                     <p data-coupon-lock className="col-span-2 -mt-1 text-xs text-gray-500">
                                         Set by coupon {activeCoupon.code}. Remove the coupon code to enter a manual discount.
+                                    </p>
+                                )}
+                                {offerDiscountNote && (
+                                    <p data-offer-discount-note className="col-span-2 -mt-1 text-xs text-emerald-700">
+                                        {offerDiscountNote /* Offers Phase 3 (D3): one order discount - a coupon / manual one, or an offer's */}
                                     </p>
                                 )}
                             </div>
@@ -999,10 +1255,10 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                     <button
                                         type="button"
                                         onClick={handleCheckCoupon}
-                                        disabled={!canCheckCoupon || couponChecking || isOrderOwnCoupon /* N10 (D6) */}
+                                        disabled={!canCheckCoupon || couponChecking || couponWaitsForOffers || isOrderOwnCoupon /* N10 (D6) */}
                                         className="rounded-lg border border-primary-500 bg-primary-50 px-3 py-2 text-sm font-medium text-primary-700 hover:bg-primary-100 transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                                     >
-                                        {couponChecking ? 'Checking…' : 'Apply'}
+                                        {couponChecking || couponWaitsForOffers ? 'Checking…' : 'Apply'}
                                     </button>
                                 </div>
                                 {!canCheckCoupon && data.coupon_code && (
@@ -1057,6 +1313,11 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                     <span>Subtotal ({data.items.length} item{data.items.length !== 1 ? 's' : ''})</span>
                                     <span className="font-medium text-gray-900">{formatCurrency(totals.subtotal)}</span>
                                 </div>
+                                {totals.offerLineDiscount > 0 && (
+                                    <p data-offer-line-note className="-mt-2 text-xs text-emerald-700">
+                                        After {formatCurrency(totals.offerLineDiscount)} item offers and special prices
+                                    </p>
+                                )}
 
                                 {Number(data.discount_value) > 0 && (
                                     <div className="flex justify-between text-sm text-gray-600">
@@ -1069,6 +1330,13 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                                                 ? formatCurrency(data.discount_value)
                                                 : formatCurrency(totals.discount) /* N1: rounded like the saved discount */}
                                         </span>
+                                    </div>
+                                )}
+
+                                {totals.offerDiscount > 0 && (
+                                    <div data-offer-total className="flex justify-between text-sm text-gray-600">
+                                        <span>Offer: {shownOffers?.order_offer?.name ?? ''}</span>
+                                        <span className="font-medium text-emerald-600">−{formatCurrency(totals.offerDiscount)}</span>
                                     </div>
                                 )}
 
@@ -1109,6 +1377,22 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                     </div>
                 )}
 
+                {/* Offers Phase 3: the save gate - the offers changed the total while the save waited for them, or they couldn't be checked */}
+                {offersGateNotice && (
+                    <div data-offers-gate-notice className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+                        {offersGateNotice}
+                    </div>
+                )}
+                {offersGateBlocked && offersBlocked && (
+                    <div data-offers-gate-failed className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                        <span>The offers couldn't be checked, so the order can't be saved yet.</span>
+                        <button type="button" onClick={retryOffers}
+                            className="rounded border border-red-300 bg-white px-3 py-1 text-sm font-medium text-red-700 hover:bg-red-100">
+                            Retry
+                        </button>
+                    </div>
+                )}
+
                 {/* ── Actions ── */}
                 <div className="flex items-center justify-end gap-3">
                     <Link
@@ -1117,7 +1401,7 @@ export default function Form({ customers = [], products = [], nextOrderNumber, s
                     >
                         Cancel
                     </Link>
-                    <Button type="submit" loading={submitting} disabled={submitting}>
+                    <Button type="submit" loading={submitting || !!saveWaitsForOffers} disabled={submitting || !!saveWaitsForOffers}>
                         <ShoppingCart className="h-4 w-4" />
                         {isEdit ? 'Update Order' : 'Create Order'}
                     </Button>

@@ -18,6 +18,8 @@ const statusBadgeColor = { confirmed: 'blue', delivered: 'success', cancelled: '
 const paymentBadgeColor = { paid: 'success', pending: 'warning', partial: 'blue' };
 const formatCurrency = (v) => '₹' + Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const capitalize = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
+// Offers Phase 3 (Q15): what each offer applied to the order did (order_offers.kind)
+const offerKindLabel = { item: 'Item offer', order: 'Order discount', reward: 'Special price' };
 const cleanPhone = normalizePhone;
 
 export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null }) {
@@ -41,6 +43,13 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     const shippingCost = Number(order.shipping_cost || 0);
     const pricesIncludeTax = !!order.prices_include_tax;
     const grandTotal = Number(order.total || 0);
+    // Offers Phase 3: the order-discount offer (an amount of its own, never with a coupon / manual discount), the offers applied
+    // (names, kinds, savings - their terms never come to the page) and what they saved in all (their rows add up to the lines'
+    // offer discounts plus the order-discount offer). An order without offers has none: nothing below shows.
+    const offerDiscount = Number(order.offer_discount_amount || 0);
+    const orderOffers = order.order_offers ?? [];
+    const orderDiscountOffer = orderOffers.find((offer) => offer.kind === 'order');
+    const offersSaved = orderOffers.reduce((paise, offer) => paise + Math.round(Number(offer.discount_amount || 0) * 100), 0) / 100;
 
     // ---- WhatsApp message builder ----
     const firstCouponCode = activeCoupons[0]?.code || '';
@@ -476,20 +485,30 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100 bg-white">
-                                {(order.items || []).map((item) => (
-                                    <tr key={item.id} className="hover:bg-gray-50 transition-colors">
-                                        <td className="px-6 py-3.5">
-                                            <p className="text-sm font-medium text-gray-900">{item.product?.name || '—'}<SkuTag sku={item.product?.sku} /></p>
-                                            {variantLabel(item) && <p className="text-xs text-gray-400 mt-0.5">{variantLabel(item)}<SkuTag sku={item.variant?.sku} /></p>}
-                                        </td>
-                                        <td className="px-6 py-3.5 text-right text-sm text-gray-700">{item.qty}</td>
-                                        <td className="px-6 py-3.5 text-right text-sm text-gray-700">{formatCurrency(item.unit_price)}</td>
-                                        <td className="px-6 py-3.5 text-right text-sm text-gray-500">
-                                            {Number(item.line_discount_amount) > 0 ? <>-{formatCurrency(item.line_discount_amount)}</> : '—'}
-                                        </td>
-                                        <td className="px-6 py-3.5 text-right text-sm font-semibold text-gray-900">{formatCurrency(item.line_total)}</td>
-                                    </tr>
-                                ))}
+                                {(order.items || []).map((item) => {
+                                    // Offers Phase 3: the line's discount is its manual discount plus its offer discount (a line has
+                                    // at most one of them), green when an offer took it off
+                                    const offerAmount = Number(item.offer_discount_amount || 0);
+                                    const lineDiscount = Number(item.line_discount_amount || 0) + offerAmount;
+                                    return (
+                                        <tr key={item.id} className="hover:bg-gray-50 transition-colors">
+                                            <td className="px-6 py-3.5">
+                                                <p className="text-sm font-medium text-gray-900">
+                                                    {item.product?.name || '—'}<SkuTag sku={item.product?.sku} />
+                                                    {item.is_reward && <Badge color="success" className="ml-2">Reward</Badge>}
+                                                </p>
+                                                {variantLabel(item) && <p className="text-xs text-gray-400 mt-0.5">{variantLabel(item)}<SkuTag sku={item.variant?.sku} /></p>}
+                                                {item.offer_label && <p className="text-xs text-emerald-700 mt-0.5">{item.offer_label}</p>}
+                                            </td>
+                                            <td className="px-6 py-3.5 text-right text-sm text-gray-700">{item.qty}</td>
+                                            <td className="px-6 py-3.5 text-right text-sm text-gray-700">{formatCurrency(item.unit_price)}</td>
+                                            <td className={`px-6 py-3.5 text-right text-sm ${offerAmount > 0 ? 'text-emerald-600' : 'text-gray-500'}`}>
+                                                {lineDiscount > 0 ? <>-{formatCurrency(lineDiscount)}</> : '—'}
+                                            </td>
+                                            <td className="px-6 py-3.5 text-right text-sm font-semibold text-gray-900">{formatCurrency(item.line_total)}</td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
@@ -504,6 +523,12 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                 <div className="flex justify-between text-sm text-gray-600">
                                     <span>Discount{order.discount_type === 'percent' ? ` (${order.discount_value}%)` : ''}</span>
                                     <span className="font-medium text-red-600">- {formatCurrency(discountAmount)}</span>
+                                </div>
+                            )}
+                            {offerDiscount > 0 && (
+                                <div className="flex justify-between text-sm text-gray-600">
+                                    <span>Offer: {orderDiscountOffer?.name ?? ''}</span>
+                                    <span className="font-medium text-emerald-600">- {formatCurrency(offerDiscount)}</span>
                                 </div>
                             )}
                             {taxTotal > 0 && (
@@ -522,8 +547,29 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                 <span className="font-semibold text-gray-900">Grand Total</span>
                                 <span className="text-lg font-bold text-primary-700">{formatCurrency(grandTotal)}</span>
                             </div>
+                            {offersSaved > 0 && (
+                                <p className="text-right text-xs font-medium text-emerald-700">You saved {formatCurrency(offersSaved)} with offers</p>
+                            )}
                         </div>
                     </div>
+
+                    {/* Offers Phase 3: the offers applied to this order (name, what it did, saving) */}
+                    {orderOffers.length > 0 && (
+                        <div className="border-t border-gray-100 px-6 py-4">
+                            <p className="mb-2 text-xs font-semibold text-gray-500 uppercase tracking-wider">Offers on this order</p>
+                            <ul className="space-y-1.5">
+                                {orderOffers.map((offer) => (
+                                    <li key={offer.id} className="flex items-center justify-between gap-3 text-sm">
+                                        <span className="flex min-w-0 flex-wrap items-center gap-2">
+                                            <span className="font-medium text-gray-900">{offer.name}</span>
+                                            <Badge color="success">{offerKindLabel[offer.kind] ?? offer.kind}</Badge>
+                                        </span>
+                                        <span className="flex-shrink-0 font-medium text-emerald-600">- {formatCurrency(offer.discount_amount)}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
                 </Card>
 
                 {/* ── Notes ── */}

@@ -6,6 +6,7 @@ import Label from '@/Components/Label';
 import Button from '@/Components/Button';
 import Badge from '@/Components/Badge';
 import { CheckCircle, Calendar, AlertCircle } from 'lucide-react';
+import { dateOnly } from '@/lib/dates';
 
 const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -127,7 +128,7 @@ export default function OrganizationForm({ organization }) {
                                 <input
                                     type="date"
                                     name="subscription_ends_at"
-                                    defaultValue={organization.subscription_ends_at ? new Date(organization.subscription_ends_at).toISOString().split('T')[0] : ''}
+                                    defaultValue={dateOnly(organization.subscription_ends_at) /* Orders M11: the stored day, read as text */}
                                     className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
                                 />
                                 <Button type="submit" size="sm" variant="outline">Save Date</Button>
@@ -183,7 +184,7 @@ export default function OrganizationForm({ organization }) {
                                 <input
                                     type="date"
                                     name="trial_ends_at"
-                                    defaultValue={organization.trial_ends_at ? new Date(organization.trial_ends_at).toISOString().split('T')[0] : ''}
+                                    defaultValue={dateOnly(organization.trial_ends_at) /* Orders M11: the stored day, read as text */}
                                     className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
                                 />
                                 <Button type="submit" size="sm" variant="outline">Save Trial Date</Button>

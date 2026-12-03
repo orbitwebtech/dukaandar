@@ -8,6 +8,7 @@ import Button from '@/Components/Button';
 import SearchableSelect from '@/Components/SearchableSelect';
 import PhoneInput from '@/Components/PhoneInput';
 import { splitPhone, combinePhone } from '@/lib/countryCodes';
+import { dateOnly } from '@/lib/dates';
 
 const SIZE_OPTIONS = [
     { value: 'S', label: 'S' },
@@ -28,8 +29,9 @@ export default function CustomerForm({ customer = null }) {
         whatsapp: customer?.whatsapp || '',
         city: customer?.city || '',
         address: customer?.address || '',
-        birthdate: customer?.birthdate ? String(customer.birthdate).split('T')[0] : '',
-        anniversary: customer?.anniversary ? String(customer.anniversary).split('T')[0] : '',
+        // Orders M11: the stored day exactly as sent ('Y-m-d'), read as text
+        birthdate: dateOnly(customer?.birthdate),
+        anniversary: dateOnly(customer?.anniversary),
         size_pref: customer?.size_pref || [],
         notes: customer?.notes || '',
     });

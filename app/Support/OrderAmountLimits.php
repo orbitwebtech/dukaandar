@@ -86,9 +86,12 @@ final class OrderAmountLimits
      * qty), keyed like the submitted items; $order: subtotal, discount_value, discount_amount, tax_total, shipping_cost
      * and total exactly as written. Returns ['errors' => [field => message], 'banner' => the first message] - a line's
      * error under that line (items.N.qty; "Item N: ..." in the banner), the order's in the list near Save (order_total).
+     * Offers Phase 3, checked after all of those (absent = 0, so a call without them is checked exactly as before): a line's
+     * offer_discount_amount and offer_units, the order's offer_discount_amount, and the discount_amount of each of $offers
+     * (the order_offers rows about to be written) - the offer amounts named "discount".
      * Pure arithmetic, no query.
      */
-    public static function capacityRefusal(array $lines, array $order): ?array
+    public static function capacityRefusal(array $lines, array $order, array $offers = []): ?array
     {
         $errors = [];
         $banner = null;
@@ -101,6 +104,9 @@ final class OrderAmountLimits
                 // backstops - the field limits keep these far below their columns
                 ['total', $line['unit_price'] ?? 0, self::DECIMAL_10_2_MAX],
                 ['total', $line['qty'] ?? 0, self::INT_MAX],
+                // Offers Phase 3 (backstops too: never more than the line amount / its quantity)
+                ['discount', $line['offer_discount_amount'] ?? 0, self::DECIMAL_12_2_MAX],
+                ['discount', $line['offer_units'] ?? 0, self::INT_MAX],
             ]);
             if ($what !== null) {
                 $errors["items.{$i}.qty"] = self::lineTooLarge($what);
@@ -108,7 +114,7 @@ final class OrderAmountLimits
             }
         }
 
-        $what = self::firstOver([
+        $checks = [
             ['subtotal', $order['subtotal'] ?? 0, self::DECIMAL_12_2_MAX],
             ['discount', $order['discount_value'] ?? 0, self::DECIMAL_10_2_MAX],
             ['discount', $order['discount_amount'] ?? 0, self::DECIMAL_12_2_MAX],
@@ -117,7 +123,13 @@ final class OrderAmountLimits
             ['total', $order['tax_total'] ?? 0, self::DECIMAL_12_2_MAX],
             ['total', $order['shipping_cost'] ?? 0, self::DECIMAL_12_2_MAX],
             ['total', $order['total'] ?? 0, self::DECIMAL_12_2_MAX],
-        ]);
+            // Offers Phase 3: the order-discount offer's amount, and what each applied offer took off (order_offers)
+            ['discount', $order['offer_discount_amount'] ?? 0, self::DECIMAL_12_2_MAX],
+        ];
+        foreach ($offers as $offer) {
+            $checks[] = ['discount', $offer['discount_amount'] ?? 0, self::DECIMAL_12_2_MAX];
+        }
+        $what = self::firstOver($checks);
         if ($what !== null) {
             $errors[self::ORDER_KEY] = self::orderTooLarge($what);
             $banner ??= self::orderTooLarge($what);

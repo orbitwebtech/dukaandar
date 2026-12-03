@@ -7,23 +7,31 @@ use App\Models\CouponIssuance;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderOffer;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Store;
 use App\Services\CouponService;
+use App\Services\OrderOfferPricing;
+use App\Services\OrderOfferWriter;
 use App\Services\StockService;
+use App\Support\BusinessTime;
 use App\Support\DiscountLimits;
 use App\Support\OrderAmountLimits;
+use App\Support\OrderLineMatch;
 use App\Support\OrderStatusTransitions;
 use App\Support\ProductImages;
+use App\Support\StoreLock;
 use App\Support\WhatsappNumber;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use LogicException;
 
 class OrderController extends Controller
 {
@@ -37,14 +45,20 @@ class OrderController extends Controller
     private const STALE_ORDER_PAGE = 'This order was changed by someone else after you opened this page (for example its status or payment). '
         . 'Nothing was saved. Reload the page to see the latest version, then try again.';
 
+    /** Offers Phase 3 (Q9): the offers the save works out differ from the ones the form showed (its fingerprint). */
+    private const OFFERS_CHANGED = 'The offers on this order changed after its totals were shown (an offer started, ended, was changed, switched off or removed). '
+        . 'Nothing was saved. Check the updated offers and totals, then save again.';
+
     /**
      * Stock history (ledger): every order operation that moves stock takes a snapshot of its locked stock rows
      * before moveStock() and records the NET change per row (StockService::recordChanges) as the LAST step of its
      * transaction - after customer stats, coupons and (for a delete) the order row itself - so the ledger insert
      * never lengthens the time between the order's existing locks (MySQL test L5-c). The stock rules, the
      * arithmetic in moveStock() and the lock order are unchanged.
+     * Offers Phase 3: $offerPricing works out an order's offers (plain reads, no lock, no write) and $offerWriter writes its
+     * order_offers rows (by primary key, before the ledger) - both inside the order's own transaction, which they never nest.
      */
-    public function __construct(private StockService $stock)
+    public function __construct(private StockService $stock, private OrderOfferPricing $offerPricing, private OrderOfferWriter $offerWriter)
     {
     }
 
@@ -142,6 +156,8 @@ class OrderController extends Controller
             'defaultSalesUserId' => $this->defaultSalesUserId($salesPeople, $request->user()?->id),
             'limits' => OrderAmountLimits::forForm(), // L3: the form applies these itself (it keeps no copy)
             'reservedStock' => $this->reservedStockForForm($store, null), // M6: the lines show available / reserved
+            'offersActive' => $this->storeMayHaveRunningOffers($store), // Offers Phase 3: the form checks offers only then (the save always does)
+            'today' => BusinessTime::today(), // Orders M11: the new order's default date is the shop's day (IST), not the UTC one
         ]);
     }
 
@@ -154,7 +170,7 @@ class OrderController extends Controller
             'new_customer.whatsapp' => 'required_without:customer_id|string|max:20',
             'sales_user_id' => ['required', Rule::in($this->salesPeople($store)->pluck('id')->all())],
             'order_date' => 'required|date',
-            'items' => 'required|array|min:1',
+            'items' => 'required|array|min:1|max:1000', // Offers Phase 3 (Q22a): at most 1,000 lines (server only)
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.variant_id' => 'nullable|exists:product_variants,id',
             // L3: business limits - every status, cancelled included (validation runs before the stock check); at most 2 decimals
@@ -163,6 +179,7 @@ class OrderController extends Controller
                 'max:' . OrderAmountLimits::UNIT_PRICE_MAX, 'decimal:0,2'],
             'items.*.line_discount_type' => 'nullable|in:flat,percent',
             'items.*.line_discount_value' => 'nullable|numeric|min:0',
+            'items.*.reward' => 'sometimes|boolean', // Offers Phase 3: the line was added as an offer's reward
             'discount_type' => 'nullable|in:flat,percent',
             'discount_value' => 'nullable|numeric|min:0',
             'shipping_cost' => ['bail', 'nullable', 'numeric', OrderAmountLimits::finite(OrderAmountLimits::SHIPPING_TOO_LARGE), 'min:0',
@@ -172,6 +189,10 @@ class OrderController extends Controller
             'notes' => 'nullable|string|max:' . OrderAmountLimits::NOTES_MAX, // L3: characters (Hindi included)
             'coupon_code' => 'nullable|string',
             'status' => 'nullable|in:draft,confirmed,delivered,cancelled',
+            // Offers Phase 3: the offers the staff removed (Q16), and the fingerprint of the offers the form showed (Q9)
+            'removed_offer_ids' => 'nullable|array|max:' . OrderOfferPricing::REMOVED_MAX,
+            'removed_offer_ids.*' => 'integer|distinct',
+            'offers_fingerprint' => 'nullable|string|max:64',
         ], [
             'sales_user_id.required' => 'Please select a salesperson for this order.',
             'sales_user_id.in' => 'The selected salesperson is not valid for this store.',
@@ -179,6 +200,8 @@ class OrderController extends Controller
 
         // H1: a discount over its limit is refused - pure arithmetic, before any query, lock or write
         $this->refuseDiscountsOverTheLimit($validated);
+        // Offers Phase 3 (R4): a reward line can't also have a line discount - the same kind of refusal, before anything else
+        $this->refuseRewardLinesWithLineDiscounts($validated['items']);
 
         // H4: a quick-add customer's WhatsApp number must be valid and not already one of this store's customers
         // (checked before any transaction or lock; a duplicate saved meanwhile is caught at the insert below)
@@ -190,11 +213,12 @@ class OrderController extends Controller
             return back()->withErrors($productErrors)->withInput()->with('error', reset($productErrors));
         }
 
-        // Issue #5: the rest is ONE transaction. The store row is locked first (order numbers are generated one
-        // at a time), then the products and variants of the lines (ascending id). Stock is checked and moved on
-        // those locked rows, and a refusal (stock, coupon) rolls back everything already written.
+        // Issue #5: the rest is ONE transaction. The store's order-number lock is taken first (order numbers are
+        // generated one at a time), then the products and variants of the lines (ascending id). Stock is checked and
+        // moved on those locked rows, and a refusal (stock, coupon) rolls back everything already written.
+        // Store Lock A2: the order-number lock is the store's lock row (store_locks); the store row only if that row is missing
         [$order, $stockSkipped] = DB::transaction(function () use ($store, $validated, $coupons, $quickAddWhatsapp) {
-            $this->lockStoreRow($store);
+            StoreLock::tryHold($store, StoreLock::ORDER_NUMBERS) || $this->lockStoreRow($store);
             $locked = $this->lockStockRows($store, $validated['items']);
 
             if ($productErrors = $this->validateOrderProducts($store, $validated['items'], null, $locked)) {
@@ -218,29 +242,36 @@ class OrderController extends Controller
             }
             $customerId = $customer?->id;
 
+            // Offers Phase 3: the order's offers, judged now (the save time, Q11) on the lines as submitted - plain reads (no lock),
+            // after the stock-row locks and the reservations read. Refused, with nothing kept, when they are not the offers the
+            // form showed (Q9) or a reward line isn't earned (Q6).
+            $status = $validated['status'] ?? 'delivered';
+            $priced = $this->offerPricing->price($store, $validated['items'], $validated['coupon_code'] ?? null,
+                $validated['discount_value'] ?? null, $validated['removed_offer_ids'] ?? [], now());
+            $this->refuseOfferProblems($priced, $validated['offers_fingerprint'] ?? null);
+
             $subtotal = 0;
             $processedItems = [];
-            foreach ($validated['items'] as $item) {
+            foreach ($validated['items'] as $key => $item) {
                 $lineSubtotal = $item['qty'] * $item['unit_price'];
-                $lineDiscountAmount = 0;
+                // Q22c: a line discount without a type is flat (the same arithmetic as before for every typed one)
+                $lineDiscountAmount = OrderOfferPricing::manualLineDiscount($item);
+                // Offers Phase 3 (C4): an item offer / special price comes off the line itself (- 0.0 on a line without one)
+                $offer = $this->lineOfferColumns($priced['result'], $key);
 
-                if (!empty($item['line_discount_value']) && $item['line_discount_value'] > 0) {
-                    $lineDiscountAmount = $item['line_discount_type'] === 'percent'
-                        ? $lineSubtotal * ($item['line_discount_value'] / 100)
-                        : $item['line_discount_value'];
-                }
-
-                $lineTotal = $lineSubtotal - $lineDiscountAmount;
+                $lineTotal = $lineSubtotal - $lineDiscountAmount - $offer['offer_discount_amount'];
                 $subtotal += $lineTotal;
 
                 $processedItems[] = [
                     ...$item,
                     'line_discount_amount' => round($lineDiscountAmount, 2),
                     'line_total' => DiscountLimits::money($lineTotal), // H1: rounded as before, never -0.0
+                    ...$offer,
                 ];
             }
 
             $orderDiscountAmount = 0;
+            $offerOrderDiscount = 0.0; // Offers Phase 3: the order-discount offer's amount (D3: only when there is no coupon / manual discount)
             $discountType = $validated['discount_type'] ?? null;
             $discountValue = $validated['discount_value'] ?? 0;
             $couponIssuance = null;
@@ -264,26 +295,33 @@ class OrderController extends Controller
                 $discountType = $coupon->discount_type;
                 $discountValue = $coupon->discount_value;
             } elseif (!empty($validated['discount_value']) && $validated['discount_value'] > 0) {
+                $this->refuseOrderDiscountOverSubtotal($discountType, $discountValue, $subtotal); // Offers Phase 3: H1 after the offers
                 $orderDiscountAmount = $discountType === 'percent'
                     ? $subtotal * ($discountValue / 100)
                     : $discountValue;
+            } elseif ($priced['result']['order_offer']) {
+                $offerOrderDiscount = DiscountLimits::money((float) $priced['result']['order_offer']['discount']);
             }
+            $this->guardOneOrderDiscount($orderDiscountAmount, $priced['result']);
 
             $pricesIncludeTax = $store->getSetting('prices_include_tax') === '1';
-            // H2: GST on the amount after the order discount / coupon
-            [$processedItems, $taxTotal] = $this->applyLineTaxes($processedItems, $pricesIncludeTax, [], (float) $orderDiscountAmount);
+            // H2: GST on the amount after the order discount / coupon (Offers Phase 3, Q2: or the order-discount offer)
+            [$processedItems, $taxTotal] = $this->applyLineTaxes($processedItems, $pricesIncludeTax, [], (float) $orderDiscountAmount + $offerOrderDiscount);
 
             $shippingCost = round((float) ($validated['shipping_cost'] ?? 0), 2);
             $total = ($pricesIncludeTax
-                ? $subtotal - $orderDiscountAmount
-                : $subtotal + $taxTotal - $orderDiscountAmount) + $shippingCost;
+                ? $subtotal - $orderDiscountAmount - $offerOrderDiscount
+                : $subtotal + $taxTotal - $orderDiscountAmount - $offerOrderDiscount) + $shippingCost;
 
-            // L3: every amount this order writes must fit its column - checked on exactly the values written below (no query)
+            // L3: every amount this order writes must fit its column - checked on exactly the values written below (no query);
+            // Offers Phase 3: the offer amounts too - the lines', the order's and its order_offers rows' (built here for that)
             $savedSubtotal = DiscountLimits::money($subtotal); // H1: never -0.0
             $savedDiscount = DiscountLimits::money($orderDiscountAmount); // H1: never -0.0
             $savedTotal = round(max(0, $total), 2);
+            $offerRows = $this->offerWriter->rows($priced['result'], $priced['models'], $priced['saved']);
             $this->refuseAmountsOverCapacity($processedItems, ['subtotal' => $savedSubtotal, 'discount_value' => $discountValue,
-                'discount_amount' => $savedDiscount, 'tax_total' => $taxTotal, 'shipping_cost' => $shippingCost, 'total' => $savedTotal]);
+                'discount_amount' => $savedDiscount, 'tax_total' => $taxTotal, 'shipping_cost' => $shippingCost, 'total' => $savedTotal,
+                'offer_discount_amount' => $offerOrderDiscount], $offerRows);
 
             $order = $store->orders()->create([
                 'order_number' => Order::generateOrderNumber($store->id), // under the store row lock
@@ -303,12 +341,21 @@ class OrderController extends Controller
                 'status' => $validated['status'] ?? 'delivered',
                 'notes' => $validated['notes'] ?? null,
                 'coupon_code' => $couponIssuance ? $couponIssuance->coupon->code : ($validated['coupon_code'] ?? null),
+                // Offers Phase 3: the order-discount offer's amount, the offers the staff removed (C3), and U1's flag - offers
+                // applied while the order is a draft or cancelled are checked again when it is confirmed or delivered
+                'offer_discount_amount' => $offerOrderDiscount,
+                'removed_offer_ids' => $priced['removed'] ?: null,
+                'offers_check_pending' => false,
+                'offers_provisional' => OrderOfferPricing::provisionalAfterSave($status, false, false, $offerRows !== []),
             ]);
 
             // M1: an order saved as cancelled holds no coupon - the coupon is checked and shown on it, but not used up
             if ($couponIssuance && ($validated['status'] ?? 'delivered') !== 'cancelled') {
                 $coupons->redeem($couponIssuance, $order->id);
             }
+
+            // Offers Phase 3: the offers applied (order_offers) - before the lines, which point at their rows
+            $offerRowIds = $this->offerWriter->sync($order, collect(), $offerRows);
 
             // Cost snapshot: the product / variant cost at the moment the order is saved
             $unitCosts = OrderItem::currentUnitCosts($processedItems);
@@ -328,7 +375,7 @@ class OrderController extends Controller
                     'line_total' => $item['line_total'],
                     'tax_rate' => $item['tax_rate'],
                     'tax_amount' => $item['tax_amount'],
-                ]);
+                ] + $this->offerLineValues($item, $offerRowIds));
             }
 
             // Decrement stock if order is created as delivered (on the locked rows)
@@ -373,7 +420,16 @@ class OrderController extends Controller
             'salesPerson:id,name',
             'items.product:id,name,sku,type',
             'items.variant',
+            // Offers Phase 3 (Q15): the offers applied to it - names, kinds and savings (their terms, tier and special price
+            // never go out: OrderOffer::$hidden)
+            'orderOffers',
         ]);
+        // ... and each line's offer label ("Kurta 20%", "Free belt: 1 free", "Buy 2 Get 1: 1 free"), null on a line without one
+        $offerRows = $order->orderOffers->keyBy('id');
+        foreach ($order->items as $item) {
+            $row = $item->order_offer_id === null ? null : $offerRows->get($item->order_offer_id);
+            $item->setAttribute('offer_label', $row?->lineLabel($item));
+        }
 
         $settings = [
             'shop_name' => $store->getSetting('shop_name'),
@@ -420,7 +476,8 @@ class OrderController extends Controller
         // N1: the lines in id order - the order update() matches the saved lines in (lockOrder), so the form's totals
         // preview (resources/js/lib/orderTotals.js) matches them the same way
         // N8: no customer record - the form uses order.customer_id and the minimal picker list below
-        $order->load(['items' => fn ($q) => $q->orderBy('id'), 'items.product', 'items.variant']);
+        // Offers Phase 3: and the offers applied to it (order.order_offers - their terms, tier and special price never go out)
+        $order->load(['items' => fn ($q) => $q->orderBy('id'), 'items.product', 'items.variant', 'orderOffers']);
 
         // C2: the active customers, plus this order's own customer if it has since been deleted (the order may keep
         // it; the form marks it "(deleted)" by its deleted_at). Never another deleted customer.
@@ -448,6 +505,12 @@ class OrderController extends Controller
             'orderVersion' => $this->orderVersion($order), // M3: the form sends back the version it was opened with
             'allowedStatuses' => OrderStatusTransitions::allowedFrom($order->status), // M5: from the SAVED status; the others are greyed out
             'reservedStock' => $this->reservedStockForForm($store, $order->id), // M6: other orders' reservations (not its own)
+            // Offers Phase 3: whether the form checks offers (the store runs some, or the order has saved / removed ones), the
+            // offers the staff removed from it (by name), and the fingerprint of its offers as saved - what the form sends back
+            // when nothing that affects them changes (null for a duplicated draft: its first save checks them again, Q10)
+            'offersActive' => $order->orderOffers->isNotEmpty() || !empty($order->removed_offer_ids) || $this->storeMayHaveRunningOffers($store),
+            'removedOffers' => $this->removedOffersForForm($store, $order),
+            'offersFingerprint' => $this->savedOffersFingerprint($store, $order),
         ]);
     }
 
@@ -460,7 +523,7 @@ class OrderController extends Controller
             'new_customer.whatsapp' => 'required_without:customer_id|string|max:20',
             'sales_user_id' => ['required', Rule::in($this->salesPeople($store)->pluck('id')->all())],
             'order_date' => 'required|date',
-            'items' => 'required|array|min:1',
+            'items' => 'required|array|min:1|max:1000', // Offers Phase 3 (Q22a): at most 1,000 lines (server only)
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.variant_id' => 'nullable|exists:product_variants,id',
             // L3: business limits - every status, cancelled included (validation runs before the stock check); at most 2 decimals
@@ -469,6 +532,7 @@ class OrderController extends Controller
                 'max:' . OrderAmountLimits::UNIT_PRICE_MAX, 'decimal:0,2'],
             'items.*.line_discount_type' => 'nullable|in:flat,percent',
             'items.*.line_discount_value' => 'nullable|numeric|min:0',
+            'items.*.reward' => 'sometimes|boolean', // Offers Phase 3: the line was added as an offer's reward
             'discount_type' => 'nullable|in:flat,percent',
             'discount_value' => 'nullable|numeric|min:0',
             'shipping_cost' => ['bail', 'nullable', 'numeric', OrderAmountLimits::finite(OrderAmountLimits::SHIPPING_TOO_LARGE), 'min:0',
@@ -479,6 +543,12 @@ class OrderController extends Controller
             'notes' => 'nullable|string|max:' . OrderAmountLimits::NOTES_MAX, // L3: characters (Hindi included)
             'coupon_code' => 'nullable|string',
             'order_version' => 'nullable|string|max:64', // M3: the version the edit page was opened with
+            // Offers Phase 3: the offers the staff removed (Q16 / C3), the fingerprint of the offers the form showed (Q9), and
+            // "Re-check offers" (Q4)
+            'removed_offer_ids' => 'nullable|array|max:' . OrderOfferPricing::REMOVED_MAX,
+            'removed_offer_ids.*' => 'integer|distinct',
+            'offers_fingerprint' => 'nullable|string|max:64',
+            'recheck_offers' => 'nullable|boolean',
         ], [
             'sales_user_id.required' => 'Please select a salesperson for this order.',
             'sales_user_id.in' => 'The selected salesperson is not valid for this store.',
@@ -486,6 +556,8 @@ class OrderController extends Controller
 
         // H1: a discount over its limit is refused - pure arithmetic, before any query, lock or write
         $this->refuseDiscountsOverTheLimit($validated);
+        // Offers Phase 3 (R4): a reward line can't also have a line discount - the same kind of refusal, before anything else
+        $this->refuseRewardLinesWithLineDiscounts($validated['items']);
 
         // H4: a quick-add customer's WhatsApp number must be valid and not already one of this store's customers
         // (checked before any transaction or lock; a duplicate saved meanwhile is caught at the insert below)
@@ -546,6 +618,15 @@ class OrderController extends Controller
                 }
             }
 
+            // Offers Phase 3: the order's offers for this save - plain reads (no lock), after the stock-row locks and the
+            // reservations read, before anything is written. An edit that changes nothing they depend on keeps them exactly as
+            // saved (KEPT); any other edit, "Re-check offers", a duplicated draft's first save or a provisional order being
+            // confirmed / delivered judges them again now, the saved ones on their saved terms first (Q4 / U1 / U2). Refused,
+            // with nothing written, when they are not the offers the form showed (Q9) or a reward line isn't earned (Q6).
+            $priced = $this->offerPricing->price($store, $validated['items'], $validated['coupon_code'] ?? null, $validated['discount_value'] ?? null,
+                $validated['removed_offer_ids'] ?? [], now(), $order, (bool) ($validated['recheck_offers'] ?? false), $validated['status']);
+            $this->refuseOfferProblems($priced, $validated['offers_fingerprint'] ?? null);
+
             // 1. Revert stock if order was delivered (so we can recompute against new items)
             $skippedOnRevert = $wasDelivered ? $this->moveStock($order->items, $locked, false) : 0;
 
@@ -569,25 +650,25 @@ class OrderController extends Controller
             // 3. Recompute line totals from new items
             $subtotal = 0;
             $processedItems = [];
-            foreach ($validated['items'] as $item) {
+            foreach ($validated['items'] as $key => $item) {
                 $lineSubtotal = $item['qty'] * $item['unit_price'];
-                $lineDiscountAmount = 0;
-                if (!empty($item['line_discount_value']) && $item['line_discount_value'] > 0) {
-                    $lineDiscountAmount = ($item['line_discount_type'] ?? 'flat') === 'percent'
-                        ? $lineSubtotal * ($item['line_discount_value'] / 100)
-                        : $item['line_discount_value'];
-                }
-                $lineTotal = $lineSubtotal - $lineDiscountAmount;
+                $lineDiscountAmount = OrderOfferPricing::manualLineDiscount($item); // (no type counts as flat, as before)
+                // Offers Phase 3 (C4): an item offer / special price comes off the line itself (- 0.0 on a line without one); on
+                // the KEPT path these are the line's saved offer columns
+                $offer = $this->lineOfferColumns($priced['result'], $key);
+                $lineTotal = $lineSubtotal - $lineDiscountAmount - $offer['offer_discount_amount'];
                 $subtotal += $lineTotal;
                 $processedItems[] = [
                     ...$item,
                     'line_discount_amount' => round($lineDiscountAmount, 2),
                     'line_total' => DiscountLimits::money($lineTotal), // H1: rounded as before, never -0.0
+                    ...$offer,
                 ];
             }
 
-            // 4. Apply coupon (or fall back to manual order discount)
+            // 4. Apply coupon (or fall back to manual order discount; Offers Phase 3: else the order-discount offer, D3)
             $orderDiscountAmount = 0;
+            $offerOrderDiscount = 0.0;
             $discountType = $validated['discount_type'] ?? null;
             $discountValue = $validated['discount_value'] ?? 0;
             $newIssuance = null;
@@ -615,31 +696,38 @@ class OrderController extends Controller
                 $discountType = $coupon->discount_type;
                 $discountValue = $coupon->discount_value;
             } elseif (!empty($validated['discount_value']) && $validated['discount_value'] > 0) {
+                $this->refuseOrderDiscountOverSubtotal($discountType, $discountValue, $subtotal); // Offers Phase 3: H1 after the offers
                 $orderDiscountAmount = $discountType === 'percent'
                     ? $subtotal * ($discountValue / 100)
                     : $discountValue;
+            } elseif ($priced['result']['order_offer']) {
+                $offerOrderDiscount = DiscountLimits::money((float) $priced['result']['order_offer']['discount']);
             }
+            $this->guardOneOrderDiscount($orderDiscountAmount, $priced['result']);
 
             // M2: an edit keeps the order's historical GST - the "prices include tax" mode it was saved with (not the
             // store's current setting) and, for each line already on the order, the GST rate that line was saved with.
             // A line added in this edit, or whose product / variant was replaced, takes the product's current rate.
             $pricesIncludeTax = (bool) $order->prices_include_tax;
-            // H2: GST on the amount after the order discount / coupon
+            // H2: GST on the amount after the order discount / coupon (Offers Phase 3, Q2: or the order-discount offer)
             [$processedItems, $taxTotal] = $this->applyLineTaxes($processedItems, $pricesIncludeTax,
-                $this->savedLineTaxRates($order->items, $processedItems), (float) $orderDiscountAmount);
+                $this->savedLineTaxRates($order->items, $processedItems), (float) $orderDiscountAmount + $offerOrderDiscount);
 
             $shippingCost = round((float) ($validated['shipping_cost'] ?? 0), 2);
             $total = ($pricesIncludeTax
-                ? $subtotal - $orderDiscountAmount
-                : $subtotal + $taxTotal - $orderDiscountAmount) + $shippingCost;
+                ? $subtotal - $orderDiscountAmount - $offerOrderDiscount
+                : $subtotal + $taxTotal - $orderDiscountAmount - $offerOrderDiscount) + $shippingCost;
 
             // L3: every amount this order writes must fit its column - checked on exactly the values written below (no
-            // query); a refusal rolls back the stock put back and the coupon released above, like a coupon refusal
+            // query); a refusal rolls back the stock put back and the coupon released above, like a coupon refusal.
+            // Offers Phase 3: the offer amounts too - the lines', the order's and its order_offers rows' (built here for that)
             $savedSubtotal = DiscountLimits::money($subtotal); // H1: never -0.0
             $savedDiscount = DiscountLimits::money($orderDiscountAmount); // H1: never -0.0
             $savedTotal = round(max(0, $total), 2);
+            $offerRows = $this->offerWriter->rows($priced['result'], $priced['models'], $priced['saved']);
             $this->refuseAmountsOverCapacity($processedItems, ['subtotal' => $savedSubtotal, 'discount_value' => $discountValue,
-                'discount_amount' => $savedDiscount, 'tax_total' => $taxTotal, 'shipping_cost' => $shippingCost, 'total' => $savedTotal]);
+                'discount_amount' => $savedDiscount, 'tax_total' => $taxTotal, 'shipping_cost' => $shippingCost, 'total' => $savedTotal,
+                'offer_discount_amount' => $offerOrderDiscount], $offerRows);
 
             // 5. Update order header
             $previousCustomerId = $order->customer_id;
@@ -661,6 +749,13 @@ class OrderController extends Controller
                 'notes' => $validated['notes'] ?? null,
                 // N10: a kept coupon keeps the code the order saved (even if the coupon was renamed or deleted since)
                 'coupon_code' => $keepsCoupon ? $order->coupon_code : ($newIssuance ? $newIssuance->coupon->code : null),
+                // Offers Phase 3: the order-discount offer's amount, the removed offers it keeps (C3), the duplicated draft's
+                // re-check done (Q10), and U1's flag (cleared when confirmed / delivered; kept as it was on the KEPT path)
+                'offer_discount_amount' => $offerOrderDiscount,
+                'removed_offer_ids' => $priced['removed'] ?: null,
+                'offers_check_pending' => false,
+                'offers_provisional' => OrderOfferPricing::provisionalAfterSave($validated['status'], $priced['kept'], (bool) $order->offers_provisional,
+                    $offerRows !== []),
             ]);
 
             // 6. Replace items. Cost snapshots: a line identical to one already on the order keeps
@@ -668,6 +763,9 @@ class OrderController extends Controller
             //    current product / variant cost.
             $unitCosts = $this->editedOrderUnitCosts($order->items()->get(), $processedItems);
             $order->items()->delete();
+            // Offers Phase 3: the offers applied (order_offers) against the saved rows, by primary key - nothing is written when
+            // nothing differs (the KEPT path) - before the new lines, which point at their rows
+            $offerRowIds = $this->offerWriter->sync($order, $priced['saved'], $offerRows);
             foreach ($processedItems as $i => $item) {
                 OrderItem::create([
                     'order_id' => $order->id,
@@ -683,7 +781,7 @@ class OrderController extends Controller
                     'line_total' => $item['line_total'],
                     'tax_rate' => $item['tax_rate'],
                     'tax_amount' => $item['tax_amount'],
-                ]);
+                ] + $this->offerLineValues($item, $offerRowIds));
             }
 
             // 7. Mark new coupon as redeemed - M1: not on an order saved as cancelled (it holds no coupon; the code stays on
@@ -779,6 +877,12 @@ class OrderController extends Controller
                 $this->refuse([], "Can't mark this order as delivered — not enough stock: " . $this->joinStockMessages($stockErrors));
             }
 
+            // Offers Phase 3 (U1 / C1): offers applied while the order was a draft or cancelled must still be running when it is
+            // confirmed or delivered from here - else refused, nothing written (the form re-checks them). Plain reads of this
+            // order's offers only for such an order (none otherwise); money is never worked out here. The flag is cleared in the
+            // status UPDATE below - no statement of its own.
+            $offerFields = $this->refuseNotRunningOffers($store, $order, $validated['status']);
+
             // M1: a cancelled order holds no coupon - cancelling releases the copy it redeemed (the order keeps the code and
             // discount as a record); making it active again takes a copy back, or is refused. An order cancelled before this
             // rule that still holds its copy keeps it.
@@ -787,7 +891,7 @@ class OrderController extends Controller
             $heldCoupon = ($cancelling || $reactivating) ? $this->lockIssuanceUsedBy($order) : null;
             $takenBack = ($reactivating && !$heldCoupon) ? $this->lockCouponToTakeBack($store, $order, $order->customer_id) : null;
 
-            $order->update($validated);
+            $order->update($validated + $offerFields);
 
             if ($cancelling) {
                 $this->releaseOrderCoupon($heldCoupon);
@@ -829,9 +933,18 @@ class OrderController extends Controller
     public function duplicate(Store $store, Order $order)
     {
         $order->load('items.product');
+        // Offers Phase 3 (Q10 / C7): an order that had offers (an order_offers row, or a line added as a reward) is copied
+        // WITHOUT them - its normal lines only, at their prices before offers - and the copy's first save through the form judges
+        // its offers again. Read here, before the transaction, so the store-row lock stays its first statement (Issue #5).
+        $hadOffers = $order->items->contains(fn (OrderItem $item) => $item->is_reward)
+            || OrderOffer::where('order_id', $order->id)->exists();
+        $lines = $hadOffers ? $order->items->reject(fn (OrderItem $item) => $item->is_reward)->values() : $order->items;
+        if ($lines->isEmpty() && $hadOffers) {
+            return back()->with('error', "This order can't be duplicated: it only has reward items.");
+        }
 
         // The copy is a new order, so it may only contain this store's Active products.
-        $unavailable = $order->items
+        $unavailable = $lines
             ->filter(fn ($item) => !$item->product || (int) $item->product->store_id !== (int) $store->id
                 || $item->product->trashed() || $item->product->status !== 'active')
             ->map(fn ($item) => $item->product?->name ?? 'a removed product')
@@ -846,50 +959,64 @@ class OrderController extends Controller
             return back()->with('error', "This order can't be duplicated: its customer is not available in this store.");
         }
 
-        // Issue #5: one transaction; the store row is locked first, so order numbers are generated one at a time
-        $copy = DB::transaction(function () use ($store, $order) {
-            $this->lockStoreRow($store);
+        // Issue #5: one transaction; the store's order-number lock is taken first, so order numbers are generated one at a time
+        // (Store Lock A2: the store's lock row; the store row only if that row is missing)
+        $copy = DB::transaction(function () use ($store, $order, $lines, $hadOffers) {
+            StoreLock::tryHold($store, StoreLock::ORDER_NUMBERS) || $this->lockStoreRow($store);
 
             // M2 (approved follow-up): the copy is a NEW order, so it takes today's GST - each product's current rate
             // and the store's current "prices include tax" setting - while the original keeps its historical values.
             // Prices, quantities, discounts and shipping are copied as before; the total follows the new tax.
             $pricesIncludeTax = $store->getSetting('prices_include_tax') === '1';
-            [$taxedLines, $taxTotal] = $this->applyLineTaxes(
-                $order->items->map(fn ($item) => ['product_id' => $item->product_id, 'line_total' => $item->line_total])->all(),
-                $pricesIncludeTax,
-                [],
-                (float) $order->discount_amount // H2: the copied order discount comes off before GST, as on any order
-            );
-            $subtotal = (float) $order->subtotal;
-            $total = ($pricesIncludeTax
-                ? $subtotal - (float) $order->discount_amount
-                : $subtotal + $taxTotal - (float) $order->discount_amount) + (float) $order->shipping_cost;
+            if ($hadOffers) {
+                // Offers Phase 3: the copy's amounts without the offers (refused, nothing written, when one doesn't fit - L3)
+                [$money, $taxedLines] = $this->duplicateMoneyWithoutOffers($order, $lines, $pricesIncludeTax);
+            } else {
+                [$taxedLines, $taxTotal] = $this->applyLineTaxes(
+                    $order->items->map(fn ($item) => ['product_id' => $item->product_id, 'line_total' => $item->line_total])->all(),
+                    $pricesIncludeTax,
+                    [],
+                    (float) $order->discount_amount // H2: the copied order discount comes off before GST, as on any order
+                );
+                $subtotal = (float) $order->subtotal;
+                $total = ($pricesIncludeTax
+                    ? $subtotal - (float) $order->discount_amount
+                    : $subtotal + $taxTotal - (float) $order->discount_amount) + (float) $order->shipping_cost;
+                // (the same values as before: the order's subtotal, discount and line totals as saved)
+                $money = ['subtotal' => $order->subtotal, 'discount_amount' => $order->discount_amount, 'tax_total' => $taxTotal,
+                    'total' => round(max(0, $total), 2)];
+            }
 
             $copy = $store->orders()->create([
                 'order_number' => Order::generateOrderNumber($store->id),
                 'customer_id' => $order->customer_id,
-                'order_date' => now()->toDateString(),
-                'subtotal' => $order->subtotal,
+                'order_date' => BusinessTime::today(), // Orders M11: the shop's day (IST)
+                'subtotal' => $money['subtotal'],
                 'discount_type' => $order->discount_type,
                 'discount_value' => $order->discount_value,
-                'discount_amount' => $order->discount_amount,
-                'tax_total' => $taxTotal,
+                'discount_amount' => $money['discount_amount'],
+                'tax_total' => $money['tax_total'],
                 'prices_include_tax' => $pricesIncludeTax,
                 'shipping_cost' => $order->shipping_cost,
-                'total' => round(max(0, $total), 2),
+                'total' => $money['total'],
                 'payment_method' => $order->payment_method,
                 'payment_status' => 'pending',
                 'status' => 'draft',
                 'notes' => $order->notes,
                 'coupon_code' => null,
+                // Offers Phase 3: every copy's first save through the form judges its offers again (Q10); it holds none yet (U1).
+                // No order_offers row, order-offer amount or removed offers is copied (the columns keep their defaults).
+                'offers_check_pending' => true,
+                'offers_provisional' => false,
             ]);
 
             // The copy is a new order: snapshot today's costs, not the original order's
             $unitCosts = OrderItem::currentUnitCosts(
-                $order->items->map(fn ($item) => ['product_id' => $item->product_id, 'variant_id' => $item->variant_id])->all()
+                $lines->map(fn ($item) => ['product_id' => $item->product_id, 'variant_id' => $item->variant_id])->all()
             );
 
-            foreach ($order->items as $i => $item) {
+            // (a line's offer columns keep their defaults: no offer, not a reward)
+            foreach ($lines as $i => $item) {
                 OrderItem::create([
                     'order_id' => $copy->id,
                     'store_id' => $store->id,
@@ -901,7 +1028,7 @@ class OrderController extends Controller
                     'line_discount_type' => $item->line_discount_type,
                     'line_discount_value' => $item->line_discount_value,
                     'line_discount_amount' => $item->line_discount_amount,
-                    'line_total' => $item->line_total,
+                    'line_total' => $taxedLines[$i]['line_total'], // without offers: the line's line_total as saved
                     'tax_rate' => $taxedLines[$i]['tax_rate'],
                     'tax_amount' => $taxedLines[$i]['tax_amount'],
                 ]);
@@ -910,7 +1037,12 @@ class OrderController extends Controller
             return $copy;
         }, 3);
 
-        return redirect()->route('orders.edit', $copy)->with('success', 'Order duplicated as draft. Edit and save to confirm.');
+        if (!$hadOffers) {
+            return redirect()->route('orders.edit', $copy)->with('success', 'Order duplicated as draft. Edit and save to confirm.');
+        }
+
+        return redirect()->route('orders.edit', $copy)->with('success', 'Order duplicated as draft without its offers. Offers are checked again when you save it.'
+            . ($lines->count() < $order->items->count() ? ' Reward items were not copied.' : ''));
     }
 
     public function destroy(Store $store, Order $order)
@@ -1068,16 +1200,227 @@ class OrderController extends Controller
     }
 
     /**
+     * Offers Phase 3 (R4): refuses the request - field errors (items.N.line_discount_value), like H1's - when a line added as
+     * an offer's reward also has a line discount. Pure arithmetic (OrderOfferPricing::rewardManualDiscountErrors()), called
+     * right after refuseDiscountsOverTheLimit(), so a refused order touches nothing: no query, no lock, no write.
+     */
+    private function refuseRewardLinesWithLineDiscounts(array $items): void
+    {
+        if ($errors = OrderOfferPricing::rewardManualDiscountErrors($items)) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
      * L3: refuses the order from inside its transaction - like a stock or coupon refusal, rolling back everything this
      * request already wrote - when an amount it is about to write doesn't fit its MySQL column (see
      * App\Support\OrderAmountLimits): the message under the line or in the list near Save, the first one also in the top
      * banner. Pure arithmetic on the values to be written: no query.
+     * Offers Phase 3: $lines carry their offer columns, $order its offer_discount_amount, and $offers are the order_offers rows
+     * about to be written (OrderOfferWriter::rows()) - all checked after the existing amounts.
      */
-    private function refuseAmountsOverCapacity(array $lines, array $order): void
+    private function refuseAmountsOverCapacity(array $lines, array $order, array $offers = []): void
     {
-        if ($refusal = OrderAmountLimits::capacityRefusal($lines, $order)) {
+        if ($refusal = OrderAmountLimits::capacityRefusal($lines, $order, $offers)) {
             $this->refuse($refusal['errors'], $refusal['banner']);
         }
+    }
+
+    /**
+     * Offers Phase 3, from inside the order transaction (a refusal keeps nothing): refuses the save when its offers are not
+     * the ones the form showed - their fingerprint (OrderOfferPricing::fingerprint()) differs from the one sent (Q9). None sent
+     * counts as "no offers", so a page that showed none (or a form from before offers) is refused only when an offer applies
+     * now. The reason goes under the offers and in the top banner. Then refuses a reward line the order doesn't earn, or with
+     * more units than the offer covers (Q6: the field errors under those lines, the first in the banner; never on the KEPT
+     * path).
+     */
+    private function refuseOfferProblems(array $priced, ?string $sentFingerprint): void
+    {
+        if (!hash_equals($priced['fingerprint'], $sentFingerprint ?? OrderOfferPricing::NO_OFFERS)) {
+            $this->refuse(['offers' => self::OFFERS_CHANGED], self::OFFERS_CHANGED);
+        }
+        if ($errors = $priced['errors']) {
+            $this->refuse($errors, reset($errors));
+        }
+    }
+
+    /**
+     * Offers Phase 3 (U1 / C1), quickUpdate(): an order whose offers were applied while it was a draft or cancelled
+     * (offers_provisional) is confirmed or delivered from the order page only while every one of them is still running -
+     * this store's offer, switched on and inside its schedule now (OrderOfferPricing::notRunningOffers(): plain reads of the
+     * order's offer rows and their offers, no lock). Otherwise refused with the first one's name, from inside the transaction:
+     * nothing is written and the flag stays (the edit form re-checks the offers). $order: re-read under its lock. Returns
+     * what the status UPDATE adds: ['offers_provisional' => false] when the flag is cleared, else [] - and no query at all for
+     * any other status or an order without the flag. Money is never worked out here.
+     */
+    private function refuseNotRunningOffers(Store $store, Order $order, string $newStatus): array
+    {
+        if (!in_array($newStatus, ['confirmed', 'delivered'], true) || !$order->offers_provisional) {
+            return [];
+        }
+        if ($names = $this->offerPricing->notRunningOffers($store, $order, now())) {
+            $this->refuse([], "This order can't be " . ($newStatus === 'delivered' ? 'marked as delivered' : 'confirmed')
+                . " from here: the offer \"{$names[0]}\" has ended, been switched off or been deleted since it was added. "
+                . 'Open the order, re-check offers and save.');
+        }
+
+        return ['offers_provisional' => false];
+    }
+
+    /**
+     * Offers Phase 3 (Q10 / C7), duplicate(): the amounts of a copy of an order that had offers, copied WITHOUT them. $lines:
+     * its normal lines (reward lines are not copied), each at its amount before offers - its line_total plus the offer
+     * discount it had (its manual line discount stays). The subtotal as store() works it out: qty x unit price less the manual
+     * line discount, summed, then rounded. The order discount is taken again on it: a percentage of the new subtotal, a fixed
+     * amount (or one saved without a type) at most the new subtotal - never CouponService::discountOnTerms() (its type can't
+     * be null). No order-discount offer. GST as on any order (H2) at today's rates (M2). Refused from inside the transaction -
+     * nothing written - when an amount doesn't fit its column (L3): an offer can have kept a line within its column that its
+     * full price doesn't fit. Returns [subtotal / discount_amount / tax_total / total, the lines with line_total, tax_rate and
+     * tax_amount (keyed like $lines)].
+     */
+    private function duplicateMoneyWithoutOffers(Order $order, Collection $lines, bool $pricesIncludeTax): array
+    {
+        $subtotal = 0;
+        $copied = [];
+        foreach ($lines as $item) {
+            $line = ['product_id' => $item->product_id, 'variant_id' => $item->variant_id, 'qty' => $item->qty, 'unit_price' => $item->unit_price,
+                'line_discount_type' => $item->line_discount_type, 'line_discount_value' => $item->line_discount_value];
+            $subtotal += $item->qty * $item->unit_price - OrderOfferPricing::manualLineDiscount($line);
+            $copied[] = $line + [
+                'line_discount_amount' => $item->line_discount_amount,
+                'line_total' => DiscountLimits::money((float) $item->line_total + (float) $item->offer_discount_amount),
+            ];
+        }
+        $subtotal = DiscountLimits::money($subtotal);
+        $discount = $order->discount_type === 'percent'
+            ? DiscountLimits::money($subtotal * (min((float) $order->discount_value, 100.0) / 100))
+            : DiscountLimits::money(min((float) $order->discount_amount, $subtotal));
+
+        [$copied, $taxTotal] = $this->applyLineTaxes($copied, $pricesIncludeTax, [], $discount);
+        $shipping = (float) $order->shipping_cost;
+        $total = ($pricesIncludeTax ? $subtotal - $discount : $subtotal + $taxTotal - $discount) + $shipping;
+        $money = ['subtotal' => $subtotal, 'discount_amount' => $discount, 'tax_total' => $taxTotal, 'total' => round(max(0, $total), 2)];
+
+        $this->refuseAmountsOverCapacity($copied, $money + ['discount_value' => $order->discount_value, 'shipping_cost' => $shipping]);
+
+        return [$money, $copied];
+    }
+
+    /**
+     * Offers Phase 3: what the offers did to the order's line $key (keyed as submitted) in price()'s result - the offer applied
+     * to it (its offer id: the order_offers row is known once written), the amount it takes off the line, its units (a reward
+     * line's units at the special price, a Buy X Get Y line's discounted units, else 0) and whether it is a reward line, as
+     * judged. A line no offer touched gets the columns' defaults: null, 0.0, 0, false.
+     */
+    private function lineOfferColumns(array $result, int|string $key): array
+    {
+        $line = $result['lines'][$key] ?? null;
+        $offerId = $line['offer_id'] ?? null;
+        $units = 0;
+        if ($line !== null && $line['reward']) {
+            $units = (int) $line['reward_units'];
+        } elseif ($offerId !== null) {
+            foreach ($result['item_offers'] as $applied) {
+                if ((int) $applied['offer_id'] === (int) $offerId) {
+                    $units = (int) ($applied['units'][$key] ?? 0);
+                    break;
+                }
+            }
+        }
+
+        return [
+            'offer_id' => $offerId === null ? null : (int) $offerId,
+            'offer_discount_amount' => DiscountLimits::money((float) ($line['discount'] ?? 0)),
+            'offer_units' => $units,
+            'is_reward' => (bool) ($line['reward'] ?? false),
+        ];
+    }
+
+    /** Offers Phase 3: a processed line's offer columns as written - its order_offers row found by its offer ($rowIds: OrderOfferWriter::sync()). */
+    private function offerLineValues(array $item, array $rowIds): array
+    {
+        $offerId = $item['offer_id'];
+
+        return [
+            'order_offer_id' => $offerId === null ? null
+                : ($rowIds[$offerId] ?? throw new LogicException("Offer #{$offerId} is on an order line, but no order_offers row was written for it.")),
+            'offer_discount_amount' => $item['offer_discount_amount'],
+            'offer_units' => $item['offer_units'],
+            'is_reward' => $item['is_reward'],
+        ];
+    }
+
+    /**
+     * Offers Phase 3: H1 once more, on the subtotal the order is saved with - after its line discounts AND its item offers /
+     * special prices (refuseDiscountsOverTheLimit() checked the manual order discount before them): a flat amount over it is
+     * refused with H1's field error, from inside the transaction (nothing kept). Without offers that is H1's own subtotal, so
+     * nothing more is refused.
+     */
+    private function refuseOrderDiscountOverSubtotal(?string $type, $value, $subtotal): void
+    {
+        if ($message = DiscountLimits::orderDiscountOverSubtotal($type, $value, (float) $subtotal)) {
+            $this->refuse(['discount_value' => $message]);
+        }
+    }
+
+    /**
+     * Offers Phase 3 (D3 / Q1): an order holds a coupon or manual order discount OR an order-discount offer, never both. The
+     * engine was told the slot is taken by the same test the coupon / manual branches use (OrderOfferPricing::
+     * orderDiscountTaken()), so this only guards that they agree: a LogicException (nothing kept), not a refusal.
+     */
+    private function guardOneOrderDiscount($orderDiscountAmount, array $result): void
+    {
+        if ((float) $orderDiscountAmount > 0 && (float) ($result['order_offer']['discount'] ?? 0) > 0) {
+            throw new LogicException('An order discount (coupon or manual) and an order-discount offer were both applied to one order.');
+        }
+    }
+
+    /**
+     * Offers Phase 3: whether this store has an offer that may be running - switched on and not ended (one cheap exists
+     * query). It only tells the order form whether to check offers at all; a save always judges them.
+     */
+    private function storeMayHaveRunningOffers(Store $store): bool
+    {
+        // Orders M11: ends_at holds the shop's wall-clock time (IST), so it is compared with the shop's clock
+        return $store->offers()->where('active', true)
+            ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', BusinessTime::now()->format('Y-m-d H:i:s')))
+            ->exists();
+    }
+
+    /**
+     * Offers Phase 3 (C3): the offers the staff removed from this order, [{offer_id, name}] as saved - today's name (this
+     * store's offer, whatever its status), else the name the order saved it with, else "Deleted offer".
+     */
+    private function removedOffersForForm(Store $store, Order $order): array
+    {
+        $ids = array_values(array_unique(array_map('intval', (array) ($order->removed_offer_ids ?? []))));
+        if ($ids === []) {
+            return [];
+        }
+        $names = $store->offers()->whereIn('id', $ids)->pluck('name', 'id')->all();
+        $saved = $order->orderOffers->pluck('name', 'offer_id')->all();
+
+        return array_map(fn (int $id) => ['offer_id' => $id, 'name' => $names[$id] ?? $saved[$id] ?? OrderOfferPricing::DELETED_OFFER], $ids);
+    }
+
+    /**
+     * Offers Phase 3 (Q9): the fingerprint of the order's offers as saved - price() on the KEPT path, for its lines exactly as
+     * the form submits them again (reward lines marked), its slot and its removed offers: what the form sends back while
+     * nothing the offers depend on changes. Null for a duplicated draft (offers_check_pending): its first save judges the
+     * offers again, so the form asks the preview first. $order: its lines (id order) and offers already loaded - no re-read.
+     */
+    private function savedOffersFingerprint(Store $store, Order $order): ?string
+    {
+        if ($order->offers_check_pending && $order->status === 'draft') {
+            return null;
+        }
+        $lines = $order->items->map(fn (OrderItem $item) => [
+            'product_id' => $item->product_id, 'variant_id' => $item->variant_id, 'qty' => $item->qty, 'unit_price' => $item->unit_price,
+            'line_discount_type' => $item->line_discount_type, 'line_discount_value' => $item->line_discount_value,
+        ] + ($item->is_reward ? ['reward' => true] : []))->values()->all();
+
+        return $this->offerPricing->price($store, $lines, $order->coupon_code, $order->discount_value, $order->removed_offer_ids ?? [], now(),
+            $order, false, $order->status)['fingerprint'];
     }
 
     /**
@@ -1482,6 +1825,10 @@ class OrderController extends Controller
      * The lines are the ones already loaded on $order (the lines the page shows; under lockOrder(), the locked lines), never
      * re-read: a lines-only edit committed in between would otherwise give the page the new version with the old lines
      * (M3 review Finding 1).
+     * Offers Phase 3: the offer fields (offer_discount_amount, removed_offer_ids, offers_check_pending, offers_provisional) and
+     * the order_offers rows are not part of it (its fields are unchanged): a form save changes them only together with the
+     * lines, which it re-creates (new line ids), and offers_provisional is only ever cleared together with a status change.
+     * The edit page's offers fingerprint (offersFingerprint) covers the offers themselves.
      */
     private function orderVersion(Order $order): string
     {
@@ -1627,18 +1974,13 @@ class OrderController extends Controller
         return $costs;
     }
 
-    /** N1: mirrored by isSameOrderLine() in resources/js/lib/orderTotals.js (the form's totals preview) - change both. */
+    /**
+     * N1: mirrored by isSameOrderLine() in resources/js/lib/orderTotals.js (the form's totals preview) - change both.
+     * Offers Phase 3: the rule itself is App\Support\OrderLineMatch::same() (unchanged), shared with the offers' KEPT path.
+     */
     private function isSameOrderLine(OrderItem $old, array $line): bool
     {
-        // A zero discount means "no discount" whatever its type; a missing type counts as flat
-        $discount = fn ($type, $value) => (float) $value > 0 ? [$type ?: 'flat', round((float) $value, 2)] : [null, 0.0];
-
-        return (int) $old->product_id === (int) $line['product_id']
-            && (int) $old->variant_id === (int) ($line['variant_id'] ?? 0)
-            && (int) $old->qty === (int) $line['qty']
-            && round((float) $old->unit_price, 2) === round((float) $line['unit_price'], 2)
-            && $discount($old->line_discount_type, $old->line_discount_value)
-                === $discount($line['line_discount_type'] ?? null, $line['line_discount_value'] ?? 0);
+        return OrderLineMatch::same($old, $line);
     }
 
     /**
@@ -1684,6 +2026,9 @@ class OrderController extends Controller
      * H2: $orderDiscount - the order discount / coupon amount the total subtracts. GST is charged on what remains of each
      * line after it: the discount is shared across the lines in proportion to their line totals, and each line's GST is
      * its own rate on its remainder. Without an order discount every line is taxed exactly as before.
+     * Offers Phase 3 (Q2): $orderDiscount is the coupon / manual order discount PLUS the order-discount offer's amount (at most
+     * one of them is above 0, D3), shared over ALL lines, reward lines included; item offers and special prices are already
+     * inside each line's line_total (C4). Without offers this is exactly the amount above.
      * N1: this arithmetic and rounding (and the totals in store() / update()) are mirrored by orderTotals() in
      * resources/js/lib/orderTotals.js, the form's totals preview - change both.
      */

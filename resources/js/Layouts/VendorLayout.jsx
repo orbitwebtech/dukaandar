@@ -3,7 +3,7 @@ import { Link, usePage } from '@inertiajs/react';
 import {
     LayoutDashboard, Users, Package, ShoppingCart,
     BarChart3, TrendingUp, Tag, Settings, ShoppingBag, Layers,
-    Menu, X, LogOut, ChevronDown, Store, Building2, UserCog, Wallet, KeyRound
+    Menu, X, LogOut, ChevronDown, Store, Building2, UserCog, Wallet, KeyRound, BadgePercent
 } from 'lucide-react';
 import { useStorePath, useCan } from '@/lib/storePath';
 
@@ -28,9 +28,11 @@ export default function VendorLayout({ children, title }) {
         { name: 'Purchases', href: url('/purchases'), icon: ShoppingBag, show: can('purchases.read') },
         { name: 'Inventory Reports', href: url('/reports/inventory'), icon: BarChart3, show: can('reports.read') },
         { name: 'Sales Reports', href: url('/reports/sales'), icon: TrendingUp, show: can('reports.read') },
+        { name: 'Offer Report', href: url('/reports/offers'), icon: BadgePercent, show: can('reports.read') }, // Offers P6
         { name: 'Salesperson Report', href: url('/reports/sales-persons'), icon: UserCog, show: can('reports.read') },
         { name: 'Profit & Loss', href: url('/reports/profit-loss'), icon: Wallet, show: can('reports.read') },
         { name: 'Coupons', href: url('/coupons'), icon: Tag, show: can('coupons.read') },
+        { name: 'Offers', href: url('/offers'), icon: BadgePercent, show: can('offers.read') }, // Offers Phase 1
         { name: 'Settings', href: url('/settings'), icon: Settings, show: can('settings.read') },
     ].filter(i => i.show);
 

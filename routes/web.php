@@ -11,7 +11,10 @@ use App\Http\Controllers\Vendor\ProductController;
 use App\Http\Controllers\Vendor\ProductExportController;
 use App\Http\Controllers\Vendor\CategoryController;
 use App\Http\Controllers\Vendor\OrderController;
+use App\Http\Controllers\Vendor\OrderOfferPreviewController;
 use App\Http\Controllers\Vendor\CouponController;
+use App\Http\Controllers\Vendor\OfferController;
+use App\Http\Controllers\Vendor\OfferReportController;
 use App\Http\Controllers\Vendor\PurchaseController;
 use App\Http\Controllers\Vendor\SettingController;
 use App\Http\Controllers\Vendor\ReportController;
@@ -183,6 +186,12 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:orders.update')->name('orders.send-invoice');
     Route::get('/orders/{order}/invoice-pdf', [OrderController::class, 'invoicePdf'])
         ->middleware('store.can:orders.read')->name('orders.invoice-pdf'); // F1 (Orders audit H5)
+    // Offers Phase 3: the order form's offers preview (read-only JSON) - a new order's needs orders.create, an edit's
+    // orders.update (no POST /orders/{order} route exists, so /orders/offers-preview can't be taken for an order)
+    Route::post('/orders/offers-preview', [OrderOfferPreviewController::class, 'forNewOrder'])
+        ->middleware('store.can:orders.create')->name('orders.offers-preview');
+    Route::post('/orders/{order}/offers-preview', [OrderOfferPreviewController::class, 'forOrder'])
+        ->middleware('store.can:orders.update')->name('orders.offers-preview.edit');
 
     // Coupons
     Route::get('/coupons', [CouponController::class, 'index'])
@@ -201,6 +210,22 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:coupons.update')->name('coupons.toggle');
     Route::post('/coupons/validate', [CouponController::class, 'validate'])
         ->middleware('store.can:orders.create')->name('coupons.validate');
+
+    // Offers (Offers Phase 1: managed here; Phase 3: applied to orders - see the orders' offers preview above)
+    Route::get('/offers', [OfferController::class, 'index'])
+        ->middleware('store.can:offers.read')->name('offers.index');
+    Route::get('/offers/create', [OfferController::class, 'create'])
+        ->middleware('store.can:offers.create')->name('offers.create');
+    Route::post('/offers', [OfferController::class, 'store'])
+        ->middleware('store.can:offers.create')->name('offers.store');
+    Route::get('/offers/{offer}/edit', [OfferController::class, 'edit'])
+        ->middleware('store.can:offers.update')->name('offers.edit');
+    Route::put('/offers/{offer}', [OfferController::class, 'update'])
+        ->middleware('store.can:offers.update')->name('offers.update');
+    Route::post('/offers/{offer}/toggle', [OfferController::class, 'toggle'])
+        ->middleware('store.can:offers.update')->name('offers.toggle');
+    Route::delete('/offers/{offer}', [OfferController::class, 'destroy'])
+        ->middleware('store.can:offers.delete')->name('offers.destroy');
 
     // Purchases
     Route::get('/purchases', [PurchaseController::class, 'index'])
@@ -234,6 +259,13 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:reports.read')->name('reports.profit-loss');
     Route::get('/reports/export/{type}', [ReportController::class, 'export'])
         ->middleware('store.can:reports.read')->name('reports.export');
+    // Offers P6: the Offer Report, its CSV (before the orders page, so "export" is never read as an offer id) and one offer's orders
+    Route::get('/reports/offers', [OfferReportController::class, 'index'])
+        ->middleware('store.can:reports.read')->name('reports.offers');
+    Route::get('/reports/offers/export', [OfferReportController::class, 'export'])
+        ->middleware('store.can:reports.read')->name('reports.offers.export');
+    Route::get('/reports/offers/{offerId}', [OfferReportController::class, 'orders'])
+        ->whereNumber('offerId')->middleware('store.can:reports.read')->name('reports.offers.orders');
 
     // Settings
     Route::get('/settings', [SettingController::class, 'index'])

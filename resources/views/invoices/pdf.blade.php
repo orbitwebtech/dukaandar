@@ -69,6 +69,18 @@
         @if($order->customer->city)<div style="color: #666;">{{ $order->customer->city }}</div>@endif
     </div>
 
+@php
+    // Offers Phase 3 (Q15): the offers applied to this order, by row id - read only when the order has offer data (an
+    // order-discount offer, or a line discounted by an offer or added as a reward); else none, with no query. The offer
+    // blocks below start at the line's first column: when they don't apply they print nothing, so an order without offers
+    // renders exactly as before.
+    $hasOfferData = (float) $order->offer_discount_amount > 0
+        || $order->items->contains(fn ($item) => $item->order_offer_id !== null || $item->is_reward);
+    $offerRows = $hasOfferData ? $order->orderOffers->keyBy('id') : collect();
+    $orderOfferRow = $offerRows->firstWhere('kind', \App\Models\OrderOffer::KIND_ORDER);
+    // what the offers saved in all: their rows add up to the lines' offer discounts plus the order-discount offer
+    $offersSaved = $offerRows->sum(fn ($row) => (int) round((float) $row->discount_amount * 100)) / 100;
+@endphp
     <table>
         <thead>
             <tr>
@@ -92,12 +104,15 @@
                     @if($item->variant)
                         <br><small style="color: #999;">{{ collect($item->variant->attributes)->map(fn($v, $k) => "$k: $v")->implode(', ') }}@if($item->variant->sku) (SKU: {{ $item->variant->sku }})@endif</small>
                     @endif
+@if($item->order_offer_id !== null && $offerRows->has($item->order_offer_id))
+                    <br><small style="color: #047857;">{{ $offerRows->get($item->order_offer_id)->lineLabel($item) }}</small>
+@endif
                 </td>
                 <td class="text-right">{{ $item->qty }}</td>
                 <td class="text-right">₹{{ number_format($item->unit_price, 2) }}</td>
                 <td class="text-right">
-                    @if($item->line_discount_amount > 0)
-                        -₹{{ number_format($item->line_discount_amount, 2) }}
+                    {{-- Offers Phase 3: the line discount and the offer discount (a line has at most one of them; 0 without offers) --}}@if($item->line_discount_amount + $item->offer_discount_amount > 0)
+                        -₹{{ number_format($item->line_discount_amount + $item->offer_discount_amount, 2) }}
                     @else
                         -
                     @endif
@@ -113,6 +128,12 @@
             <td>Subtotal</td>
             <td class="text-right">₹{{ number_format($order->subtotal, 2) }}</td>
         </tr>
+@if($order->offer_discount_amount > 0)
+        <tr>
+            <td>{{ $orderOfferRow ? $orderOfferRow->totalsLabel() : 'Offer' }}</td>
+            <td class="text-right">-₹{{ number_format($order->offer_discount_amount, 2) }}</td>
+        </tr>
+@endif
         @if($order->discount_amount > 0)
         <tr>
             <td>Discount</td>
@@ -140,6 +161,9 @@
             <td class="text-right" style="text-transform: uppercase;">{{ $order->payment_method }}</td>
         </tr>
     </table>
+@if($offersSaved > 0)
+    <div style="text-align: right; font-size: 13px; color: #047857;">You saved ₹{{ number_format($offersSaved, 2) }} with offers</div>
+@endif
 
     <div class="footer">
         {{ $settings['invoice_footer'] ?? 'Thank you for shopping with us!' }}
