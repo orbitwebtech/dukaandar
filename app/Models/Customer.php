@@ -31,6 +31,10 @@ class Customer extends Model
         'reviewed_at' => 'datetime',
     ];
 
+    // MariaDB only (migration 000040): customers.active_flag exists just for the active-customer WhatsApp unique
+    // index - it is never written by the app and is not page data
+    protected $hidden = ['active_flag'];
+
     /**
      * Canonicalise a WhatsApp number to "+<countrycode><national>" (digits only).
      * Bare 10-digit numbers are assumed to be Indian (+91). Shared by the customer

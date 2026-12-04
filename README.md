@@ -12,13 +12,13 @@ It is built with Laravel 13, Inertia.js v3, React 19, Tailwind CSS 4 and Vite 8.
 |---|---|
 | **PHP** | **8.4 or newer.** The locked Symfony 8 packages need it. |
 | **PHP extensions** | Required: `ctype`, `dom`, `fileinfo`, `filter`, `hash`, `iconv`, `json`, `libxml`, `mbstring`, `openssl`, `pcre`, `pdo_mysql`, `session`, `tokenizer`. Recommended: `gd` with JPEG, PNG and WebP support, for product image thumbnails. Optional: `exif`. |
-| **Database** | **MySQL 8.0.13 or newer** with the **InnoDB** engine and **utf8mb4**. **MariaDB (any version), MySQL 5.7 and SQLite are NOT supported**, because the migrations use MySQL-only SQL and an index feature added in MySQL 8.0.13. |
+| **Database** | **MySQL 8.0.13 or newer**, or **MariaDB 11.8** (tested with 11.8.9), with the **InnoDB** engine and **utf8mb4**. **MySQL 5.7 and SQLite are NOT supported**; other MariaDB versions are untested. |
 | **Composer** | 2.x |
 | **Node.js / npm** | **Node 20.19+ or 22.12+**, as Vite 8 requires; **Node 24 LTS is recommended**. Node is only needed to build the frontend. Servers do not need it, because the built files in `public/build` are committed. |
 | **Web server** | Apache (the `public/.htaccess` file is included) or nginx. The document root must be the `public/` folder. The app must be served from the **domain root** (e.g. `https://shop.example.com/`), not from a sub-folder. |
 | **PHP upload limits** | `upload_max_filesize` at least `2M` and `post_max_size` at least `8M`. A product save can upload up to 5 images, 2 MB each and 6 MB in total. With nginx, also set `client_max_body_size 8m;` or more. |
 
-> **WampServer note:** WampServer ships MySQL *and* MariaDB. Make sure Dukaandar uses **MySQL 8.0.13+**, and keep `DB_ENGINE=InnoDB` in `.env`: WampServer's MySQL creates MyISAM tables by default.
+> **WampServer note:** WampServer ships MySQL *and* MariaDB. Make sure Dukaandar uses **MySQL 8.0.13+** (WampServer's bundled MariaDB is not a tested version), and keep `DB_ENGINE=InnoDB` in `.env`: WampServer's MySQL creates MyISAM tables by default.
 
 ---
 
@@ -142,7 +142,7 @@ This release adds **database migrations `000031` to `000043`**: purchase line it
 
 ### 4.1 Before the upgrade
 
-1. **Check the server:** `SELECT VERSION();` must show **MySQL 8.0.13 or newer** (not MariaDB).
+1. **Check the server:** `SELECT VERSION();` must show **MySQL 8.0.13 or newer**, or **MariaDB 11.8**.
 2. **Check that every table is InnoDB.** This must return no rows:
    ```sql
    SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
@@ -184,6 +184,7 @@ php artisan up
 - Keep the site in maintenance mode until **every** migration has run. The new code does not work on the old database, and stock changes made during the migrations would break the stock history.
 - If a migration stops, do not improvise:
   - `000036` (SKUs) and `000039` (opening stock) can simply be re-run after fixing the reported data.
+  - `000040` (customer soft deletes) can simply be re-run if it stopped half-way, for example its first version on MariaDB, which added `customers.deleted_at` and then failed on the index: `php artisan migrate --force --path=database/migrations/2024_01_01_000040_add_soft_deletes_to_customers.php`. It skips what is already in place and changes no customer row. On MariaDB it adds the helper column `customers.active_flag` (1 = active customer, empty = deleted) for the active-customer WhatsApp unique index.
   - For any other failure, restore the backup.
 
 ### 4.3 Rolling back
