@@ -2,11 +2,12 @@ import { Head, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { Search, Plus, Download, Pencil, Trash2, Users, Printer } from 'lucide-react';
 import VendorLayout from '@/Layouts/VendorLayout';
-import { useStorePath } from '@/lib/storePath';
+import { useStorePath, useCan } from '@/lib/storePath';
 import Badge from '@/Components/Badge';
 import Button from '@/Components/Button';
 import DataTable from '@/Components/DataTable';
 import SearchableSelect from '@/Components/SearchableSelect';
+import DeleteCustomerModal from '@/Components/Customers/DeleteCustomerModal';
 
 const TYPE_BADGE = { new: 'gray', regular: 'blue', vip: 'warning' };
 const TYPE_LABELS = { new: 'New', regular: 'Regular', vip: 'VIP' };
@@ -21,20 +22,33 @@ const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-IN', { day: '2-
 
 export default function CustomersIndex({ customers, filters = {}, cities = [] }) {
     const url = useStorePath();
+    const can = useCan(); // CU-M6: Add / Edit / Delete only for users who may use them (the server checks them too)
     const [search, setSearch] = useState(filters.search || '');
+    const [deleting, setDeleting] = useState(null); // CU-M5: the customer row whose delete is being confirmed
+    const [deleteProcessing, setDeleteProcessing] = useState(false);
 
     const cityOptions = cities.map((c) => ({ value: c, label: c }));
     const selectedType = TYPE_OPTIONS.find((o) => o.value === filters.type) || null;
     const selectedCity = cityOptions.find((o) => o.value === filters.city) || null;
 
+    // CU-M2: a new search or filter keeps the server-side sort
+    const sorting = filters.sort ? { sort: filters.sort, direction: filters.direction } : {};
     const applyFilters = (overrides = {}) => {
-        router.get(url('/customers'), { search, type: filters.type || '', city: filters.city || '', ...overrides }, { preserveState: true, replace: true });
+        router.get(url('/customers'), { search, type: filters.type || '', city: filters.city || '', ...sorting, ...overrides }, { preserveState: true, replace: true });
     };
 
+    // CU-M5: a confirmation dialog with what deleting does and keeps, warning about open orders and active coupons
     const handleDelete = (e, customer) => {
         e.stopPropagation();
-        if (!window.confirm(`Delete ${customer.name}? They will be removed from your customer list. Their past orders and invoices are kept.`)) return;
-        router.delete(url(`/customers/${customer.id}`), { preserveState: true });
+        setDeleting(customer);
+    };
+    const confirmDelete = () => {
+        if (!deleting) return;
+        router.delete(url(`/customers/${deleting.id}`), {
+            preserveState: true,
+            onStart: () => setDeleteProcessing(true),
+            onFinish: () => { setDeleteProcessing(false); setDeleting(null); },
+        });
     };
 
     const columns = [
@@ -55,9 +69,10 @@ export default function CustomersIndex({ customers, filters = {}, cities = [] })
             hideOnMobile: true,
             render: (row) => <Badge color={TYPE_BADGE[row.type] || 'gray'}>{TYPE_LABELS[row.type] || row.type || '—'}</Badge>,
         },
-        { key: 'total_orders', label: 'Orders', align: 'right', hideOnMobile: true, render: (row) => <span className="text-sm text-gray-700">{row.total_orders ?? 0}</span> },
-        { key: 'total_spent', label: 'Total Spent', align: 'right', render: (row) => <span className="text-sm font-medium text-gray-900">{formatCurrency(row.total_spent)}</span> },
-        { key: 'last_order_date', label: 'Last Order', hideOnMobile: true, render: (row) => <span className="text-sm text-gray-500">{formatDate(row.last_order_date)}</span> },
+        // CU-M2: totals and the last order sort biggest / latest first on the first click
+        { key: 'total_orders', label: 'Orders', align: 'right', hideOnMobile: true, firstSort: 'desc', render: (row) => <span className="text-sm text-gray-700">{row.total_orders ?? 0}</span> },
+        { key: 'total_spent', label: 'Total Spent', align: 'right', firstSort: 'desc', render: (row) => <span className="text-sm font-medium text-gray-900">{formatCurrency(row.total_spent)}</span> },
+        { key: 'last_order_date', label: 'Last Order', hideOnMobile: true, firstSort: 'desc', render: (row) => <span className="text-sm text-gray-500">{formatDate(row.last_order_date)}</span> },
         {
             key: 'actions',
             label: 'Actions',
@@ -75,12 +90,16 @@ export default function CustomersIndex({ customers, filters = {}, cities = [] })
                     >
                         <Printer className="h-4 w-4" />
                     </a>
-                    <Link href={url(`/customers/${row.id}/edit`)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Edit">
-                        <Pencil className="h-4 w-4" />
-                    </Link>
-                    <button onClick={(e) => handleDelete(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition" title="Delete">
-                        <Trash2 className="h-4 w-4" />
-                    </button>
+                    {can('customers.update') && (
+                        <Link href={url(`/customers/${row.id}/edit`)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-primary-600 transition" title="Edit">
+                            <Pencil className="h-4 w-4" />
+                        </Link>
+                    )}
+                    {can('customers.delete') && (
+                        <button onClick={(e) => handleDelete(e, row)} className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition" title="Delete">
+                            <Trash2 className="h-4 w-4" />
+                        </button>
+                    )}
                 </div>
             ),
         },
@@ -116,9 +135,11 @@ export default function CustomersIndex({ customers, filters = {}, cities = [] })
                     <a href={url('/customers-export')} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition">
                         <Download className="h-4 w-4" /> Export CSV
                     </a>
-                    <Button href={url('/customers/create')} variant="primary">
-                        <Plus className="h-4 w-4" /> Add Customer
-                    </Button>
+                    {can('customers.create') && (
+                        <Button href={url('/customers/create')} variant="primary">
+                            <Plus className="h-4 w-4" /> Add Customer
+                        </Button>
+                    )}
                 </div>
             </div>
 
@@ -128,10 +149,19 @@ export default function CustomersIndex({ customers, filters = {}, cities = [] })
                 pagination={customers}
                 filterUrl={url('/customers')}
                 filters={filters}
+                serverSort
                 onRowClick={(row) => router.visit(url(`/customers/${row.id}`))}
                 emptyIcon={Users}
                 emptyTitle="No customers yet"
                 emptyDescription="Add your first customer to get started."
+            />
+
+            <DeleteCustomerModal
+                customer={deleting}
+                onClose={() => setDeleting(null)}
+                onConfirm={confirmDelete}
+                processing={deleteProcessing}
+                ordersUrl={deleting ? url(`/customers/${deleting.id}`) : null}
             />
         </VendorLayout>
     );

@@ -26,6 +26,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     const url = useStorePath();
     const can = useCan();
     const [showReviewModal, setShowReviewModal] = useState(false);
+    const [reviewSaving, setReviewSaving] = useState(false); // Customers FA-L8: "Mark as reviewed" is disabled while its request runs
     const [showInvoicePanel, setShowInvoicePanel] = useState(false);
     // M5: the status picked in the dropdown, waiting for the confirmation box (nothing is saved before Confirm)
     const [pendingStatus, setPendingStatus] = useState(null);
@@ -339,7 +340,11 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                             </div>
                             <div className="flex-1 min-w-0">
                                 <h3 className="font-semibold text-gray-900 text-sm">Ask {order.customer?.name || 'this customer'} for a Google review</h3>
-                                <p className="text-xs text-gray-500 mt-0.5">Send the review link via WhatsApp, then tap "Mark as reviewed" once they've left a review.</p>
+                                <p className="text-xs text-gray-500 mt-0.5">
+                                    {can('customers.update')
+                                        ? `Send the review link via WhatsApp, then tap "Mark as reviewed" once they've left a review.`
+                                        : 'Send the review link via WhatsApp.'}
+                                </p>
                                 <div className="flex flex-wrap gap-2 mt-3">
                                     <button
                                         onClick={() => sendReview(true)}
@@ -348,12 +353,23 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                     >
                                         <Send className="h-4 w-4" /> Send review request on WhatsApp
                                     </button>
-                                    <button
-                                        onClick={() => router.post(url(`/customers/${order.customer.id}/toggle-reviewed`), {}, { preserveScroll: true })}
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition"
-                                    >
-                                        <CheckCircle className="h-4 w-4" /> Mark as reviewed
-                                    </button>
+                                    {/* Customers audit follow-up (approved 2026-12-07): the button needs customers.update, like the
+                                        route it calls (the server still checks it) */}
+                                    {can('customers.update') && (
+                                        <button
+                                            // Customers FA-L8: always "mark" - the server sets it, so a double-click or a
+                                            // page opened before someone else marked the customer never clears the mark
+                                            onClick={() => router.post(url(`/customers/${order.customer.id}/toggle-reviewed`), { reviewed: true }, {
+                                                preserveScroll: true,
+                                                onStart: () => setReviewSaving(true),
+                                                onFinish: () => setReviewSaving(false),
+                                            })}
+                                            disabled={reviewSaving}
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                            <CheckCircle className="h-4 w-4" /> Mark as reviewed
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>

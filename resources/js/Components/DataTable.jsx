@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Link, router } from '@inertiajs/react';
 import { ArrowUp, ArrowDown, ArrowUpDown, Search } from 'lucide-react';
+import { activeSort, sortQuery } from '@/lib/tableSort';
 
 const PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
@@ -54,14 +55,25 @@ export default function DataTable({
     searchPlaceholder = 'Search...',
     striped = false,
     compact = false,
+    // Customers audit CU-M2: the server sorts every row (filters.sort / filters.direction) - a header click asks it for
+    // the new order, keeping the filters and page size, instead of re-ordering only the rows on screen. A column's
+    // `firstSort: 'desc'` makes its first click descending. Without it (other tables) the table sorts its rows itself.
+    serverSort = false,
 }) {
-    const [sortKey, setSortKey] = useState(null);
-    const [sortDir, setSortDir] = useState('asc');
+    const [localSortKey, setSortKey] = useState(null);
+    const [localSortDir, setSortDir] = useState('asc');
     const [internalSearch, setInternalSearch] = useState('');
 
     const pg = extractPagination(pagination);
+    const { key: sortKey, direction: sortDir } = activeSort(serverSort, filters, localSortKey, localSortDir);
 
     const handleSort = (key) => {
+        if (serverSort) {
+            if (!filterUrl) return;
+            const column = columns.find((c) => c.key === key);
+            router.get(filterUrl, sortQuery(filters, key, column?.firstSort, pg.perPage), { preserveState: true, replace: true });
+            return;
+        }
         if (sortKey === key) {
             setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
         } else {
@@ -71,7 +83,7 @@ export default function DataTable({
     };
 
     const sortedData = useMemo(() => {
-        if (!sortKey) return data;
+        if (serverSort || !sortKey) return data;
         return [...data].sort((a, b) => {
             let aVal = getNestedValue(a, sortKey);
             let bVal = getNestedValue(b, sortKey);
@@ -87,7 +99,7 @@ export default function DataTable({
             if (aVal > bVal) return sortDir === 'asc' ? 1 : -1;
             return 0;
         });
-    }, [data, sortKey, sortDir]);
+    }, [data, sortKey, sortDir, serverSort]);
 
     const filteredData = useMemo(() => {
         if (!searchable || !internalSearch.trim()) return sortedData;

@@ -227,6 +227,9 @@ class OrderOfferStatementOrderTest extends TestCase
         sort($unique);
         sort($expectedLocks);
         $this->assertSame($expectedLocks, $unique, "{$label}: the tables locked");
+        // Customers audit follow-ups #2 / #3B (lock contract updated with the user's approval, 2026-12-08): the customer row is
+        // locked LAST - after every other lock of the transaction (OrderController::lockCustomerRow)
+        $this->assertSame('customers', end($locks), "{$label}: the customer row is locked last");
     }
 
     // ------------------------------------------------------------------ the windows
@@ -249,7 +252,7 @@ class OrderOfferStatementOrderTest extends TestCase
         $this->assertSame($kind === 'coupon' ? ['item', 'reward'] : ['item', 'order', 'reward'],
             OrderOffer::where('order_id', $order->id)->orderBy('position')->pluck('kind')->all());
         $this->assertWindows($recorded, [self::STORE_LOCK], $kind === 'coupon'
-            ? ['store_locks', 'products', 'product_variants', 'coupon_issuances'] : ['store_locks', 'products', 'product_variants'], "create, {$kind}");
+            ? ['store_locks', 'products', 'product_variants', 'coupon_issuances', 'customers'] : ['store_locks', 'products', 'product_variants', 'customers'], "create, {$kind}");
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('scenarios')]
@@ -268,7 +271,7 @@ class OrderOfferStatementOrderTest extends TestCase
 
         $this->assertSame(['239.60', '359.40'], [$kurtaRow->discount_amount, $kurtaRow->fresh()->discount_amount]);
         $this->assertWindows($recorded, [self::ORDER_LOCK, self::LINES_LOCK], $kind === 'coupon'
-            ? ['orders', 'order_items', 'products', 'product_variants', 'coupon_issuances'] : ['orders', 'order_items', 'products', 'product_variants'],
+            ? ['orders', 'order_items', 'products', 'product_variants', 'coupon_issuances', 'customers'] : ['orders', 'order_items', 'products', 'product_variants', 'customers'],
             "edit, {$kind}");
     }
 
@@ -308,8 +311,9 @@ class OrderOfferStatementOrderTest extends TestCase
 
             return $methods;
         };
-        // row locks only in the lock helpers: the frozen stock / order / store ones (M6, Issue #5) and the coupon issuances'
-        $this->assertSame(['lockCouponToTakeBack', 'lockIssuanceUsedBy', 'lockOrder', 'lockStockRows', 'lockStoreRow'], $where('->lockForUpdate()'));
+        // row locks only in the lock helpers: the frozen stock / order / store ones (M6, Issue #5), the coupon issuances' and -
+        // Customers audit follow-ups #1 / #2 / #3B, added with the user's approval 2026-12-08 - the customer row's (taken last)
+        $this->assertSame(['lockCouponToTakeBack', 'lockCustomerRow', 'lockIssuanceUsedBy', 'lockOrder', 'lockStockRows', 'lockStoreRow'], $where('->lockForUpdate()'));
         // one transaction per action - none in a helper, so none can be nested
         $this->assertSame(['destroy', 'duplicate', 'quickUpdate', 'store', 'update'], $where('DB::transaction(function'));
     }
@@ -414,8 +418,10 @@ class OrderOfferStatementOrderTest extends TestCase
         $this->assertSame([], array_values(array_intersect($locks, self::OFFER_TABLES)), 'no lock on an offer table');
         $unique = array_values(array_unique($locks));
         sort($unique);
-        $expected = $coupon ? ['coupon_issuances', 'order_items', 'orders', 'product_variants', 'products'] : ['order_items', 'orders', 'product_variants', 'products'];
+        // (Customers audit follow-up #3B, contract updated with the user's approval 2026-12-08: the customer row, locked last)
+        $expected = $coupon ? ['coupon_issuances', 'customers', 'order_items', 'orders', 'product_variants', 'products'] : ['customers', 'order_items', 'orders', 'product_variants', 'products'];
         $this->assertSame($expected, $unique);
+        $this->assertSame('customers', end($locks), 'the customer row is locked last');
 
         // the same change on the order without the flag: no offer query, and otherwise the very same statements
         [$plain, $plainEnd] = $this->record(fn () => $quick($twin));

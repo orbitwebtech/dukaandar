@@ -53,18 +53,21 @@ const formatDate = (dateStr) => {
 
 const COUPON_STATE_BADGE = { active: 'success', used: 'gray', expired: 'danger' };
 
+// CU-M1: the orders that count in a customer's totals - the same rule as the customer list and dashboard
+// (Customer::updateStats on the server); drafts and cancelled orders are listed in the history but not counted
+const COUNTED_STATUSES = ['confirmed', 'delivered'];
+
 export default function CustomerShow({ customer, issuances = [], availableCoupons = [] }) {
     const url = useStorePath();
     const can = useCan();
+    const canUpdate = can('customers.update'); // CU-M6: Edit and Mark as Reviewed need it (the server checks it too)
     const [issueOpen, setIssueOpen] = useState(false);
+    const [reviewSaving, setReviewSaving] = useState(false); // FA-L8: the review button is disabled while its request runs
     const orders = customer.orders || [];
-    const totalSpent = orders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-    const lastOrderDate = orders.length
-        ? orders.reduce((latest, o) => {
-              const d = new Date(o.created_at);
-              return d > latest ? d : latest;
-          }, new Date(0))
-        : null;
+    // CU-M1: the customer's saved totals - exactly the figures of the customer list and dashboard (confirmed and
+    // delivered orders only; the last order is the latest ORDER date). They used to be added up here from every
+    // order, drafts and cancelled ones included, with the date the order was entered.
+    const uncounted = orders.filter((o) => !COUNTED_STATUSES.includes(o.status)).length;
 
     const sizePref = Array.isArray(customer.size_pref) ? customer.size_pref : [];
 
@@ -92,19 +95,28 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                             Send WhatsApp
                         </a>
                     )}
-                    <button
-                        type="button"
-                        onClick={() => router.post(url(`/customers/${customer.id}/toggle-reviewed`), {}, { preserveScroll: true })}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                            customer.reviewed_at
-                                ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
-                        }`}
-                        title={customer.reviewed_at ? 'Click to unmark' : 'Mark this customer as having left a review'}
-                    >
-                        <Star className="h-4 w-4" />
-                        {customer.reviewed_at ? 'Reviewed' : 'Mark as Reviewed'}
-                    </button>
+                    {canUpdate && (
+                        <button
+                            type="button"
+                            // FA-L8: sends the state wanted (the opposite of what this page shows) - the server sets it,
+                            // so a double-click or a stale page can't undo it
+                            onClick={() => router.post(url(`/customers/${customer.id}/toggle-reviewed`), { reviewed: !customer.reviewed_at }, {
+                                preserveScroll: true,
+                                onStart: () => setReviewSaving(true),
+                                onFinish: () => setReviewSaving(false),
+                            })}
+                            disabled={reviewSaving}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                                customer.reviewed_at
+                                    ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                            }`}
+                            title={customer.reviewed_at ? 'Click to unmark' : 'Mark this customer as having left a review'}
+                        >
+                            <Star className="h-4 w-4" />
+                            {customer.reviewed_at ? 'Reviewed' : 'Mark as Reviewed'}
+                        </button>
+                    )}
                     <a
                         href={url(`/customers/${customer.id}/label`)}
                         target="_blank"
@@ -114,10 +126,12 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                         <Printer className="h-4 w-4" />
                         Print Label
                     </a>
-                    <Button href={url(`/customers/${customer.id}/edit`)} variant="outline">
-                        <Pencil className="h-4 w-4" />
-                        Edit
-                    </Button>
+                    {canUpdate && (
+                        <Button href={url(`/customers/${customer.id}/edit`)} variant="outline">
+                            <Pencil className="h-4 w-4" />
+                            Edit
+                        </Button>
+                    )}
                 </div>
             </div>
 
@@ -205,25 +219,21 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                                 <ShoppingBag className="h-4 w-4" />
                                 <span className="text-xs font-medium uppercase tracking-wide">Orders</span>
                             </div>
-                            <p className="text-2xl font-bold text-gray-900">{orders.length}</p>
+                            <p className="text-2xl font-bold text-gray-900">{customer.total_orders ?? 0}</p>
                         </div>
                         <div className="rounded-lg bg-gray-50 px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1 text-gray-400 mb-0.5">
                                 <IndianRupee className="h-4 w-4" />
                                 <span className="text-xs font-medium uppercase tracking-wide">Spent</span>
                             </div>
-                            <p className="text-lg font-bold text-gray-900">{formatCurrency(totalSpent)}</p>
+                            <p className="text-lg font-bold text-gray-900">{formatCurrency(customer.total_spent)}</p>
                         </div>
                         <div className="rounded-lg bg-gray-50 px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1 text-gray-400 mb-0.5">
                                 <CalendarDays className="h-4 w-4" />
                                 <span className="text-xs font-medium uppercase tracking-wide">Last Order</span>
                             </div>
-                            <p className="text-sm font-semibold text-gray-900">
-                                {lastOrderDate && lastOrderDate.getTime() > 0
-                                    ? formatDate(lastOrderDate)
-                                    : '—'}
-                            </p>
+                            <p className="text-sm font-semibold text-gray-900">{formatDate(customer.last_order_date)}</p>
                         </div>
                         <div className="rounded-lg bg-gray-50 px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1 text-gray-400 mb-0.5">
@@ -302,7 +312,8 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
             <Card padding={false}>
                 <CardHeader
                     title="Order History"
-                    subtitle={`${orders.length} order${orders.length !== 1 ? 's' : ''}`}
+                    subtitle={`${orders.length} order${orders.length !== 1 ? 's' : ''}`
+                        + (uncounted > 0 ? ` · ${uncounted} draft or cancelled order${uncounted !== 1 ? 's are' : ' is'} not counted in the totals` : '')}
                     className="px-6 pt-6 pb-0 mb-4"
                 />
                 <div className="overflow-x-auto">
@@ -342,7 +353,7 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                                                 </Link>
                                             </td>
                                             <td className="px-4 py-3 text-sm text-gray-600">
-                                                {formatDate(order.created_at)}
+                                                {formatDate(order.order_date) /* CU-M1: the order's date, not when it was entered */}
                                             </td>
                                             <td className="px-4 py-3 text-sm text-gray-700 max-w-xs truncate">
                                                 {products}

@@ -8,18 +8,12 @@ import Button from '@/Components/Button';
 import SearchableSelect from '@/Components/SearchableSelect';
 import PhoneInput from '@/Components/PhoneInput';
 import { splitPhone, combinePhone } from '@/lib/countryCodes';
-import { dateOnly } from '@/lib/dates';
+import { dateOnly, localToday } from '@/lib/dates';
+import { CUSTOMER_SIZES, NOTES_MAX_LENGTH, EARLIEST_DATE, sizePreferences } from '@/lib/customerForm';
 
-const SIZE_OPTIONS = [
-    { value: 'S', label: 'S' },
-    { value: 'M', label: 'M' },
-    { value: 'L', label: 'L' },
-    { value: 'XL', label: 'XL' },
-    { value: 'XXL', label: 'XXL' },
-    { value: 'Custom', label: 'Custom' },
-];
+const SIZE_OPTIONS = CUSTOMER_SIZES.map((size) => ({ value: size, label: size }));
 
-export default function CustomerForm({ customer = null }) {
+export default function CustomerForm({ customer = null, today = null }) {
     const url = useStorePath();
     const isEdit = !!customer;
     const title = isEdit ? 'Edit Customer' : 'Add Customer';
@@ -32,9 +26,13 @@ export default function CustomerForm({ customer = null }) {
         // Orders M11: the stored day exactly as sent ('Y-m-d'), read as text
         birthdate: dateOnly(customer?.birthdate),
         anniversary: dateOnly(customer?.anniversary),
-        size_pref: customer?.size_pref || [],
+        size_pref: sizePreferences(customer?.size_pref), // Phase A (FA-L2): known sizes only - never crashes on other stored data
         notes: customer?.notes || '',
     });
+
+    // Phase A (FA-L3): the date pickers offer 1900-01-01 to the shop's today (sent by the server; the browser's day only
+    // as a fallback) - the server checks the same range
+    const maxDate = today || localToday();
 
     // Split the stored number into a country code + national number for editing.
     const initialPhone = splitPhone(customer?.whatsapp);
@@ -85,7 +83,7 @@ export default function CustomerForm({ customer = null }) {
 
                         {/* WhatsApp */}
                         <div>
-                            <Label htmlFor="whatsapp">WhatsApp Number</Label>
+                            <Label htmlFor="whatsapp" required>WhatsApp Number</Label>
                             <PhoneInput
                                 id="whatsapp"
                                 dial={dial}
@@ -130,6 +128,8 @@ export default function CustomerForm({ customer = null }) {
                                 <TextInput
                                     id="birthdate"
                                     type="date"
+                                    min={EARLIEST_DATE}
+                                    max={maxDate}
                                     value={data.birthdate}
                                     onChange={(e) => setData('birthdate', e.target.value)}
                                     error={errors.birthdate}
@@ -140,6 +140,8 @@ export default function CustomerForm({ customer = null }) {
                                 <TextInput
                                     id="anniversary"
                                     type="date"
+                                    min={EARLIEST_DATE}
+                                    max={maxDate}
                                     value={data.anniversary}
                                     onChange={(e) => setData('anniversary', e.target.value)}
                                     error={errors.anniversary}
@@ -157,7 +159,7 @@ export default function CustomerForm({ customer = null }) {
                                 placeholder="Select sizes…"
                                 isMulti
                                 isClearable
-                                error={errors.size_pref}
+                                error={errors.size_pref || Object.entries(errors).find(([key]) => key.startsWith('size_pref.'))?.[1] /* FA-L2: or one size's error */}
                             />
                         </div>
 
@@ -170,6 +172,7 @@ export default function CustomerForm({ customer = null }) {
                                 onChange={(e) => setData('notes', e.target.value)}
                                 placeholder="Any notes about this customer…"
                                 rows={3}
+                                maxLength={NOTES_MAX_LENGTH /* CU-L4: the server's limit too */}
                                 className={`w-full rounded-lg border px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none transition resize-none ${
                                     errors.notes ? 'border-danger-500' : 'border-gray-300'
                                 }`}

@@ -112,8 +112,10 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:customers.update')->name('customers.update');
     Route::delete('/customers/{customer}', [CustomerController::class, 'destroy'])
         ->middleware('store.can:customers.delete')->name('customers.destroy');
+    // Customers review NR-3: also customers.read - coupons.update alone let a role that can't see customers issue a
+    // coupon to any customer of the store (and see their name in the confirmation)
     Route::post('/customers/{customer}/issue-coupon', [CustomerController::class, 'issueCoupon'])
-        ->middleware('store.can:coupons.update')->name('customers.issue-coupon');
+        ->middleware(['store.can:coupons.update', 'store.can:customers.read'])->name('customers.issue-coupon');
     Route::get('/customers/{customer}/label', [CustomerController::class, 'printLabel'])
         ->middleware('store.can:customers.read')->name('customers.label');
     Route::post('/customers/{customer}/toggle-reviewed', [CustomerController::class, 'toggleReviewed'])

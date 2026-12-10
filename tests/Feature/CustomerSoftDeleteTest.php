@@ -198,7 +198,11 @@ class CustomerSoftDeleteTest extends TestCase
     public function test_an_order_of_a_deleted_customer_stays_editable_with_that_customer_only(): void
     {
         $order = $this->createOrder([$this->line(1)], ['status' => 'confirmed']);
-        $this->delete(self::A . "/customers/{$this->asha->id}")->assertRedirect();
+        // Customers audit CU-M5 option B (2026-12-07): the app no longer deletes a customer with an open order. A customer
+        // deleted before that rule (set up directly here) can still have one - the rest of this test checks it as before.
+        $this->delete(self::A . "/customers/{$this->asha->id}")->assertRedirect()->assertSessionHas('error');
+        $this->assertNull($this->asha->fresh()->deleted_at, 'refused: Asha has an open order');
+        $this->asha->delete();
         $this->assertSoftDeleted('customers', ['id' => $this->asha->id]);
         // Created after the deletion: Asha qualifies (threshold 1) but must never receive it
         $auto = Coupon::create(['store_id' => $this->store->id, 'name' => 'Auto', 'code' => 'AUTO', 'discount_type' => 'flat', 'discount_value' => 50, 'min_order_value' => 0, 'valid_days' => 30, 'auto_send_threshold' => 1, 'active' => true]);
@@ -245,7 +249,11 @@ class CustomerSoftDeleteTest extends TestCase
         $o1 = $this->createOrder([$this->line(1)], ['status' => 'confirmed']);
         $o2 = $this->createOrder([$this->line(2)], ['status' => 'delivered']);
         $this->assertSame(18, (int) $this->shirt->fresh()->stock_qty);
-        $this->delete(self::A . "/customers/{$this->asha->id}")->assertRedirect();
+        // Customers audit CU-M5 option B (2026-12-07): refused by the app while o1 is open; a customer deleted before that
+        // rule (set up directly here) keeps its open order - the rest of this test checks it as before.
+        $this->delete(self::A . "/customers/{$this->asha->id}")->assertRedirect()->assertSessionHas('error');
+        $this->assertNull($this->asha->fresh()->deleted_at, 'refused: Asha has an open order');
+        $this->asha->delete();
         $this->assertSoftDeleted('customers', ['id' => $this->asha->id]);
         $auto = Coupon::create(['store_id' => $this->store->id, 'name' => 'Auto', 'code' => 'AUTO', 'discount_type' => 'flat', 'discount_value' => 50, 'min_order_value' => 0, 'valid_days' => 30, 'auto_send_threshold' => 1, 'active' => true]);
         $stats = function () { $c = Customer::withTrashed()->find($this->asha->id); return [(int) $c->total_orders, (string) $c->total_spent]; };
@@ -257,15 +265,19 @@ class CustomerSoftDeleteTest extends TestCase
         $this->assertSame([2, '751.50'], $stats(), 'stats recomputed after quick deliver');
         $this->assertSame(0, CouponIssuance::where('coupon_id', $auto->id)->count(), 'no auto-coupon for a deleted customer');
 
+        // Customers audit follow-up #3B (strict, approved 2026-12-08): undoing the delivery would make o1 an open
+        // (Confirmed) order of a deleted customer - refused now, nothing written (stock, the marked stats, the order)
         $mark();
-        $this->patch(self::A . "/orders/{$o1->id}/quick", ['status' => 'confirmed', 'payment_status' => 'paid', 'payment_method' => 'cash'])->assertSessionHas('success');
-        $this->assertSame(18, (int) $this->shirt->fresh()->stock_qty);
-        $this->assertSame([2, '751.50'], $stats(), 'stats recomputed after quick undo');
+        $this->patch(self::A . "/orders/{$o1->id}/quick", ['status' => 'confirmed', 'payment_status' => 'paid', 'payment_method' => 'cash'])
+            ->assertSessionHas('error', "This order's customer (Asha) has been deleted, so the order can't be saved as Confirmed: an order of a deleted customer can't stay open. It can still be delivered, cancelled or deleted.");
+        $this->assertSame(17, (int) $this->shirt->fresh()->stock_qty, 'the delivery is not undone');
+        $this->assertSame([42, '751.50'], $stats(), 'stats untouched by the refused save');
+        $this->assertSame('delivered', $o1->fresh()->status);
 
         $mark();
         $this->delete(self::A . "/orders/{$o2->id}")->assertSessionHas('success');
         $this->assertNull(Order::find($o2->id));
-        $this->assertSame(20, (int) $this->shirt->fresh()->stock_qty);
+        $this->assertSame(19, (int) $this->shirt->fresh()->stock_qty); // (o1 stays delivered: 17 + o2's 2)
         $this->assertSame([1, '250.50'], $stats(), 'stats recomputed after the order delete');
         $this->assertSoftDeleted('customers', ['id' => $this->asha->id]);
     }

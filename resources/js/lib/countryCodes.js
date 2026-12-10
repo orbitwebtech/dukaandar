@@ -1,6 +1,8 @@
 // Country dial codes for the phone-number picker. Flag emoji is derived from the
 // ISO-2 code at runtime, so each entry only needs name + iso2 + dial.
 
+import { normalizeWhatsapp } from './whatsapp.js';
+
 export const DEFAULT_DIAL = '+91'; // India
 
 export const COUNTRIES = [
@@ -197,26 +199,32 @@ export function findByDial(dial) {
     return COUNTRIES.find((c) => c.dial === dial) || null;
 }
 
-// Split a stored number (e.g. "+919876543210") into { dial, national }.
+// Split a stored number (e.g. "+919876543210") - or a number typed in the order form's customer search - into
+// { dial, national }. Customers audit CU-H1: the value is first normalised exactly as the server stores it
+// (normalizeWhatsapp), so a number without a country code is an Indian one - it used to be read as whichever country
+// its first digits matched ("9876543210" as Iran +98, "7012345678" as +7) - and a +91 number saved before the fix with
+// a trunk 0 or a repeated 91 is shown corrected.
 // Falls back to the default dial when no country code is recognised.
 export function splitPhone(value) {
-    const raw = String(value || '').trim();
-    const digits = raw.replace(/[^\d]/g, '');
-    if (!digits) return { dial: DEFAULT_DIAL, national: '' };
+    const number = normalizeWhatsapp(value);
+    if (!number) return { dial: DEFAULT_DIAL, national: '' };
 
-    const plus = '+' + digits;
-    const match = BY_DIAL_LENGTH.find((c) => plus.startsWith(c.dial));
+    const match = BY_DIAL_LENGTH.find((c) => number.startsWith(c.dial));
     if (match) {
-        return { dial: match.dial, national: plus.slice(match.dial.length) };
+        return { dial: match.dial, national: number.slice(match.dial.length) };
     }
     // No recognisable code: assume a local number under the default country.
-    return { dial: DEFAULT_DIAL, national: digits };
+    return { dial: DEFAULT_DIAL, national: number.slice(1) };
 }
 
-// Combine a dial code + national number into the canonical stored form.
+// Combine a dial code + national number into the canonical stored form (the server's Customer::normalizeWhatsapp).
 // Returns '' when there's no national number, so "required" validation still fires.
+// CU-H1: a full number typed or pasted with "+" in the number box ("+91 98765 43210", "+44 7911 123456") is used as it
+// is instead of being put after the picked code, and for India a trunk 0 or the country code typed again is dropped
+// ("09876543210", "91 9876543210" -> "+919876543210"). Other countries' numbers are unchanged.
 export function combinePhone(dial, national) {
-    const nat = String(national || '').replace(/[^\d]/g, '');
+    const typed = String(national || '').trim();
+    const nat = typed.replace(/[^\d]/g, '');
     if (!nat) return '';
-    return `${dial}${nat}`;
+    return normalizeWhatsapp(typed.startsWith('+') ? typed : `${dial}${nat}`);
 }

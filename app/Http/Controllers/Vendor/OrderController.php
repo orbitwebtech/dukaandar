@@ -41,6 +41,15 @@ class OrderController extends Controller
      */
     private const CUSTOMER_UNAVAILABLE = 'The selected customer is not available in this store.';
 
+    /** Duplicate refused: the order's customer is not one of this store's active customers (C1 / C2, follow-up #1). */
+    private const DUPLICATE_CUSTOMER_UNAVAILABLE = "This order can't be duplicated: its customer is not available in this store.";
+
+    /**
+     * Customers audit follow-up #3B (approved 2026-12-08): an order is OPEN while Draft or Confirmed. No order may be saved
+     * open while its customer is deleted (option B forbids deleting a customer who has one; this closes the other ways in).
+     */
+    private const OPEN_STATUSES = ['draft', 'confirmed'];
+
     /** Orders audit M3: a save from a page opened before someone else changed the order (see orderVersion()). */
     private const STALE_ORDER_PAGE = 'This order was changed by someone else after you opened this page (for example its status or payment). '
         . 'Nothing was saved. Reload the page to see the latest version, then try again.';
@@ -388,6 +397,9 @@ class OrderController extends Controller
 
             if ($customer) {
                 $customer->updateStats();
+                // Customers audit follow-up #3B (with #2): a new order's customer read again with a locking read, after the
+                // stats (customer row locked last, as before) - deleted while this order was saved: refused, all rolled back
+                $this->refuseDeletedCustomerAtSave($store, $customer->id, $order->status, true);
                 if ($order->status === 'delivered') {
                     $coupons->autoIssueFor($customer);
                 }
@@ -600,6 +612,10 @@ class OrderController extends Controller
             }
             $customerId = $customer?->id;
 
+            // Customers audit follow-up #3B: the order's own customer may be deleted (C2) - then it can't be saved Draft or
+            // Confirmed. Refused here, before anything is written; checked again under lock at the end.
+            $this->refuseOpenOrderOfDeletedCustomer($customer, $validated['status']);
+
             // Stock check (skip if cancelled — those don't reserve stock); lines of the same item are summed.
             // What a delivered order already took counts as available: it is put back before the new lines apply.
             // M6: against what is available after the units OTHER Confirmed orders reserve (this order's own reservation
@@ -803,6 +819,9 @@ class OrderController extends Controller
             if ($previousCustomerId && (int) $previousCustomerId !== (int) $customer->id) {
                 $store->customers()->withTrashed()->find($previousCustomerId)?->updateStats();
             }
+            // Customers audit follow-ups #2 / #3B: the order's customer read again, with a locking read, now - after the
+            // stats (the customer row is locked last, as before). Deleted while this save ran: refused, all rolled back.
+            $this->refuseDeletedCustomerAtSave($store, $customer->id, $validated['status'], (int) $previousCustomerId !== (int) $customer->id);
             if (!$wasDelivered && $validated['status'] === 'delivered' && !$customer->trashed()) {
                 $coupons->autoIssueFor($customer->fresh());
             }
@@ -868,6 +887,14 @@ class OrderController extends Controller
             $claiming = $this->claimsStockAnew($oldStatus, $validated['status']);
             $locked = ($delivering || $undoing || $claiming) ? $this->lockStockRows($store, $order->items) : null;
 
+            // Customers audit follow-up #3B: no order of a deleted customer is saved Draft or Confirmed - reopening a
+            // cancelled or delivered one, or keeping a legacy open one open. Refused here, before anything is written,
+            // with a plain read placed AFTER the stock-row locks (M6: no plain read may run before them - on MySQL it would
+            // start the snapshot the reservations are read from too early); checked again under lock at the end.
+            if (in_array($validated['status'], self::OPEN_STATUSES, true)) {
+                $this->refuseOpenOrderOfDeletedCustomer($store->customers()->withTrashed()->find($order->customer_id), $validated['status']);
+            }
+
             if ($claiming && ($stockErrors = $this->checkStockAvailability($order->items->all(), $locked, [],
                     $this->reservedByOtherOrders($store, $locked, $order->id), [], $delivering))) {
                 $this->refuse([], $this->claimRefusal($validated['status']) . $this->joinStockMessages($stockErrors));
@@ -914,6 +941,8 @@ class OrderController extends Controller
             $customer = $store->customers()->withTrashed()->find($order->customer_id);
             if ($customer) {
                 $customer->updateStats();
+                // Customers audit follow-up #3B: read again with a locking read, after the stats (customer row locked last)
+                $this->refuseDeletedCustomerAtSave($store, $customer->id, $validated['status'], false);
                 if ($delivering && !$customer->trashed()) {
                     $coupons->autoIssueFor($customer->fresh());
                 }
@@ -956,13 +985,23 @@ class OrderController extends Controller
 
         // C1: the copy keeps the customer, so it must be one of this store's (an order saved before C1 may not be)
         if (!$store->customers()->whereKey($order->customer_id)->exists()) {
-            return back()->with('error', "This order can't be duplicated: its customer is not available in this store.");
+            return back()->with('error', self::DUPLICATE_CUSTOMER_UNAVAILABLE);
         }
 
         // Issue #5: one transaction; the store's order-number lock is taken first, so order numbers are generated one at a time
         // (Store Lock A2: the store's lock row; the store row only if that row is missing)
         $copy = DB::transaction(function () use ($store, $order, $lines, $hadOffers) {
             StoreLock::tryHold($store, StoreLock::ORDER_NUMBERS) || $this->lockStoreRow($store);
+
+            // Customers audit follow-up #1 (approved 2026-12-08): the check above ran before any lock, so the customer is
+            // checked again here, under the store's order lock (a customer delete takes it first too), with a locking
+            // read - it sees the latest committed row: a customer deleted meanwhile is refused, nothing written. The copy's
+            // order insert locks the customer row anyway (orders.customer_id foreign key): locked a few statements
+            // earlier, after the store lock as before - the flows that could wait on it take the store lock first or lock
+            // the customer row themselves, so no new wait cycle.
+            if ($this->lockCustomerRow($store, $order->customer_id)?->trashed() !== false) {
+                $this->refuse([], self::DUPLICATE_CUSTOMER_UNAVAILABLE);
+            }
 
             // M2 (approved follow-up): the copy is a NEW order, so it takes today's GST - each product's current rate
             // and the store's current "prices include tax" setting - while the original keeps its historical values.
@@ -1183,6 +1222,45 @@ class OrderController extends Controller
 
         return $query->whereKey($customerId)->first()
             ?? $this->refuse(['customer_id' => self::CUSTOMER_UNAVAILABLE]);
+    }
+
+    /**
+     * Customers audit follow-up #3B (approved 2026-12-08, strict): refuses saving an order Draft or Confirmed when its
+     * customer is deleted - whatever the order's status was (reopening a Cancelled / Delivered order, or keeping a legacy
+     * open order open). Such an order can still be delivered, cancelled or deleted. $customer: the order's customer as
+     * this request read it (null: none of this store - a legacy order of another store's customer is not judged here).
+     */
+    private function refuseOpenOrderOfDeletedCustomer(?Customer $customer, string $status): void
+    {
+        if ($customer?->trashed() && in_array($status, self::OPEN_STATUSES, true)) {
+            $message = "This order's customer ({$customer->name}) has been deleted, so the order can't be saved as " . ucfirst($status)
+                . ": an order of a deleted customer can't stay open. It can still be delivered, cancelled or deleted.";
+            $this->refuse(['status' => $message], $message);
+        }
+    }
+
+    /**
+     * Customers audit follow-ups #2 / #3B (approved 2026-12-08): the last check of an order save, against a customer
+     * deleted WHILE it ran. The plain reads before it come from the transaction's snapshot (REPEATABLE READ), so the
+     * order's customer is read again here with a LOCKING read, which sees the latest committed row. Called right after
+     * the customer's stats: the customer row is locked last, exactly where the stats UPDATE locks it (or would, had the
+     * totals changed) - after the order / store lock, stock rows and coupon issuances - so the lock order is unchanged.
+     * Locking the customer earlier could deadlock with a customer delete (which locks that customer's orders, then the
+     * customer). Refuses - and the whole save rolls back - when the customer is deleted and:
+     *  - $newToOrder (a new order, or an edit that moved the order to this customer): never a deleted customer, whatever
+     *    the status (C2) - the same field error as the validation;
+     *  - otherwise, the order is saved Draft or Confirmed (#3B).
+     */
+    private function refuseDeletedCustomerAtSave(Store $store, int $customerId, string $status, bool $newToOrder): void
+    {
+        $customer = $this->lockCustomerRow($store, $customerId);
+        if (!$customer?->trashed()) {
+            return;
+        }
+        if ($newToOrder) {
+            $this->refuse(['customer_id' => self::CUSTOMER_UNAVAILABLE]);
+        }
+        $this->refuseOpenOrderOfDeletedCustomer($customer, $status);
     }
 
     /**
@@ -1439,8 +1517,13 @@ class OrderController extends Controller
         if (!WhatsappNumber::isValid($number)) {
             throw ValidationException::withMessages(['new_customer.whatsapp' => WhatsappNumber::INVALID]);
         }
+        // Customers NEW-1: "+" and 10 digits read as an old Indian number - the check below would miss its +91 customer
+        if (WhatsappNumber::lacksCountryCode($number)) {
+            throw ValidationException::withMessages(['new_customer.whatsapp' => WhatsappNumber::NEEDS_COUNTRY_CODE]);
+        }
 
-        $existing = $store->customers()->where('whatsapp', $number)->value('name');
+        // CU-H1: also a customer saved with a wrong form of this number before the fix (the oldest match is named)
+        $existing = $store->customers()->whereIn('whatsapp', Customer::whatsappLookupValues($number))->orderBy('id')->value('name');
         if ($existing !== null) {
             throw ValidationException::withMessages(['new_customer.whatsapp' => WhatsappNumber::alreadyBelongsTo($existing)]);
         }
@@ -1796,6 +1879,19 @@ class OrderController extends Controller
             : collect();
 
         return ['products' => $products, 'variants' => $variants];
+    }
+
+    /**
+     * Customers audit follow-ups #1 / #2 / #3B (approved 2026-12-08): this store's customer row (deleted or not), read
+     * with a locking read - the latest committed row, not the transaction's snapshot - and locked for the rest of the
+     * transaction. Taken LAST in an order save (after the store / order lock, stock rows and coupon issuances: where the
+     * customer stats UPDATE locks it anyway), and right after the store lock in a duplicate. Null: not this store's.
+     */
+    private function lockCustomerRow(Store $store, ?int $customerId): ?Customer
+    {
+        return $customerId
+            ? $store->customers()->withTrashed()->whereKey($customerId)->lockForUpdate()->first(['id', 'name', 'deleted_at'])
+            : null;
     }
 
     /** The first lock of an order create / duplicate (Issue #5): order numbers are generated one at a time. */
