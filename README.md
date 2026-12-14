@@ -130,21 +130,41 @@ node --test "tests/js/*.test.mjs"    # JavaScript tests
 ## 3. Production notes
 
 - `.env`: `APP_ENV=production`, `APP_DEBUG=false`, the real `APP_URL`, `DB_ENGINE=InnoDB`, and real `MAIL_*` settings.
-- Sessions, cache and the queue use the database; their tables are created by the migrations. No queue worker, scheduler or cron job is needed.
+- Sessions, cache and the queue use the database; their tables are created by the migrations. No queue worker or scheduler is needed. The only cron job is the optional WhatsApp one in 3.1.
 - Uploaded files live in `storage/app/public`. They are not in Git, so back them up with the database.
 - Never copy `public/hot` to a server. If it exists there, every page loads scripts from a dev server and shows a blank page.
 - Never deploy by copying a zip of a developer's working folder; deploy from Git.
+
+### 3.1 WhatsApp (Cloud API, optional)
+
+Stores can connect their own WhatsApp Business app number (Meta "coexistence": the number keeps working in the phone app) and send invoices, review requests and coupons from the website. The feature stays hidden until the three `META_*` keys below are set.
+
+1. **Migration `000048`** creates `whatsapp_accounts`, `whatsapp_templates` and `whatsapp_messages`.
+2. **`.env`:**
+   - `META_APP_ID`, `META_APP_SECRET`: Dukaandar's Meta app (a Tech Provider app). The secret also verifies the webhook signature, so keep it private.
+   - `META_CONFIG_ID`: the Embedded Signup configuration (Meta app → Facebook Login for Business → Configurations).
+   - `META_GRAPH_VERSION`: default `v27.0`.
+   - `META_WEBHOOK_VERIFY_TOKEN`: any long random string.
+   - `WHATSAPP_USE_QUEUE`: keep `false` unless a queue worker runs. Messages are then sent right after the page responds.
+3. **Meta app → WhatsApp → Configuration:**
+   - Callback URL: `https://<APP_URL host>/webhooks/whatsapp`. The verify token is the one in `.env`.
+   - Subscribe to the webhook fields `messages`, `message_template_status_update`, `template_category_update` and `account_update`.
+   - Add the site's domain to the app's allowed domains for Facebook Login (Embedded Signup opens from Settings → WhatsApp).
+4. **Cron (recommended):** `*/5 * * * * cd /path/to/dukaandar && php artisan whatsapp:send-pending >> /dev/null 2>&1`. It sends any message still waiting after a minute, for example if PHP stopped right after a page response. It marks messages stuck "sending" for 10 minutes as failed, and never sends those again on its own.
+5. **Each store** then connects in Settings → WhatsApp and waits for Meta to approve its three message templates. Its automatic-sending switches (invoice, review request, coupon) are **off** until the store turns them on. Meta charges per message.
 
 ---
 
 ## 4. Deploying and upgrading: important precautions
 
-This release adds **database migrations `000031` to `000047`**. Follow these steps on every existing installation.
+This release adds **database migrations `000031` to `000048`**. Follow these steps on every existing installation.
 
 - `000031` to `000043`: purchase line items, product archive, SKU uniqueness, stock history, customer and order soft deletes, and optional expense quantity.
 - `000044` to `000047` (Offers): the offers tables, offers on orders (`order_offers` and new order / order line columns), per-store lock rows (`store_locks`, filled for every existing store), and quantity tiers on offers.
 
-An installation that already ran the earlier release only needs `000044` to `000047`; step 2 of 4.1 shows which ones are pending.
+- `000048` (WhatsApp): the three WhatsApp tables (see 3.1). It only creates new tables.
+
+An installation that already ran the earlier release only needs `000044` to `000048`; step 2 of 4.1 shows which ones are pending.
 
 ### 4.1 Before the upgrade
 

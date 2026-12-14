@@ -15,6 +15,7 @@ use App\Services\CouponService;
 use App\Services\OrderOfferPricing;
 use App\Services\OrderOfferWriter;
 use App\Services\StockService;
+use App\Services\WhatsApp\AutoSend;
 use App\Support\BusinessTime;
 use App\Support\DiscountLimits;
 use App\Support\OrderAmountLimits;
@@ -401,9 +402,12 @@ class OrderController extends Controller
                 // stats (customer row locked last, as before) - deleted while this order was saved: refused, all rolled back
                 $this->refuseDeletedCustomerAtSave($store, $customer->id, $order->status, true);
                 if ($order->status === 'delivered') {
-                    $coupons->autoIssueFor($customer);
+                    // WhatsApp W5: each new automatic coupon goes out when its switch is on (after the commit)
+                    AutoSend::couponsIssued($store, $customer, $coupons->autoIssueFor($customer));
                 }
             }
+            // WhatsApp W5: the invoice / review request, when their switches are on - after the commit, never blocking the order
+            AutoSend::orderCreated($store, $order);
 
             // Stock history: the LAST step of the transaction (after customer stats and coupons)
             if ($stockBefore !== null) {
@@ -480,6 +484,8 @@ class OrderController extends Controller
             'orderVersion' => $this->orderVersion($order), // M3: sent back by the status / payment dropdowns
             'allowedStatuses' => OrderStatusTransitions::allowedFrom($order->status), // M5: the others are greyed out
             'activeCoupons' => $activeCoupons,
+            // WhatsApp W2: null unless the store has connected WhatsApp (the page then keeps its wa.me buttons)
+            'whatsapp' => \App\Services\WhatsApp\WhatsappSender::orderPanel($store, $order),
         ]);
     }
 
@@ -823,7 +829,9 @@ class OrderController extends Controller
             // stats (the customer row is locked last, as before). Deleted while this save ran: refused, all rolled back.
             $this->refuseDeletedCustomerAtSave($store, $customer->id, $validated['status'], (int) $previousCustomerId !== (int) $customer->id);
             if (!$wasDelivered && $validated['status'] === 'delivered' && !$customer->trashed()) {
-                $coupons->autoIssueFor($customer->fresh());
+                $fresh = $customer->fresh();
+                AutoSend::couponsIssued($store, $fresh, $coupons->autoIssueFor($fresh)); // WhatsApp W5 (after the commit)
+                AutoSend::orderDelivered($store, $order);
             }
 
             // 10. Stock history, the LAST step of the transaction: only the NET change per stock row (D2) - a delivered
@@ -944,7 +952,9 @@ class OrderController extends Controller
                 // Customers audit follow-up #3B: read again with a locking read, after the stats (customer row locked last)
                 $this->refuseDeletedCustomerAtSave($store, $customer->id, $validated['status'], false);
                 if ($delivering && !$customer->trashed()) {
-                    $coupons->autoIssueFor($customer->fresh());
+                    $fresh = $customer->fresh();
+                    AutoSend::couponsIssued($store, $fresh, $coupons->autoIssueFor($fresh)); // WhatsApp W5 (after the commit)
+                    AutoSend::orderDelivered($store, $order);
                 }
             }
 
@@ -1148,15 +1158,9 @@ class OrderController extends Controller
 
     public function invoicePdf(Request $request, Store $store, Order $order)
     {
-        $order->load('customer', 'items.product', 'items.variant');
-        $settings = collect($store->settings)->pluck('value', 'key');
-
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('invoices.pdf', [
-            'order' => $order,
-            'settings' => $settings,
-        ])->setPaper('a4');
-
-        $filename = "Invoice-{$order->order_number}.pdf";
+        // WhatsApp W2: the same document the public link and WhatsApp send
+        $pdf = \App\Services\InvoicePdf::make($order);
+        $filename = \App\Services\InvoicePdf::filename($order);
 
         if ($request->query('download')) {
             return $pdf->download($filename);

@@ -85,6 +85,33 @@ class Customer extends Model
     }
 
     /**
+     * WhatsApp W2: the digits WhatsApp is addressed with (no "+") for a stored number - exactly what the wa.me links use
+     * (normalizePhone() in resources/js/lib/whatsapp.js; keep in step - tests/fixtures/whatsapp_normalization.json "links"
+     * checks both), so a message sent from the server reaches the same chat as the link. '' when there are no digits.
+     */
+    public static function whatsappLinkDigits(?string $value): string
+    {
+        $raw = trim((string) $value);
+        $digits = preg_replace('/\D/', '', $raw);
+        if ($digits === '') {
+            return '';
+        }
+        $international = str_starts_with($raw, '+');
+
+        if (strlen($digits) === 10 && !($international && WhatsappNumber::isTenDigitCountryNumber($digits))) {
+            return '91' . $digits;
+        }
+        if (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+            return '91' . substr($digits, 1);
+        }
+        if (str_starts_with($digits, '91')) {
+            return '91' . self::indianNationalNumber(substr($digits, 2));
+        }
+
+        return $international ? WhatsappNumber::withoutTrunkZero($digits) : $digits;
+    }
+
+    /**
      * CU-H1: the digits after +91 without a leading trunk 0 or a repeated country code. Indian numbers have 10 digits,
      * so only a longer number is shortened: by a leading "0", or by "91" followed by at least 10 digits - a 10-digit
      * number is never touched (e.g. 91987 65432 stays). A number left at another length is refused by

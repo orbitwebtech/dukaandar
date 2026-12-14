@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Vendor;
 
 use App\Http\Controllers\Controller;
 use App\Models\Store;
+use App\Services\WhatsApp\CloudApi;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -24,7 +25,40 @@ class SettingController extends Controller
                 'id' => $store->organization->id,
                 'name' => $store->organization->name,
             ],
+            'whatsapp' => $this->whatsapp($store),
         ]);
+    }
+
+    /**
+     * WhatsApp W1: the Settings -> WhatsApp tab. Null while Dukaandar's Meta app is not configured (the tab is hidden).
+     * Only public values: the app id / configuration id open Meta's signup in the browser; the token is never sent.
+     */
+    private function whatsapp(Store $store): ?array
+    {
+        if (!CloudApi::isConfigured()) return null;
+
+        $account = $store->whatsappAccount;
+
+        return [
+            'meta' => [
+                'app_id' => (string) config('services.meta.app_id'),
+                'config_id' => (string) config('services.meta.config_id'),
+                'graph_version' => (string) config('services.meta.graph_version'),
+            ],
+            'account' => $account ? [
+                'status' => $account->status,
+                'display_phone_number' => $account->display_phone_number,
+                'verified_name' => $account->verified_name,
+                'is_coexistence' => $account->is_coexistence,
+                'last_error' => $account->last_error,
+                'connected_at' => $account->connected_at?->toIso8601String(),
+            ] : null,
+            'templates' => $account
+                ? $store->whatsappTemplates()->orderBy('id')->get(['purpose', 'name', 'status', 'category', 'rejected_reason'])->toArray()
+                : [],
+            // W5: the automatic-sending switches (all off until turned on)
+            'auto' => \App\Services\WhatsApp\AutoSend::switches($store),
+        ];
     }
 
     public function update(Request $request, Store $store)

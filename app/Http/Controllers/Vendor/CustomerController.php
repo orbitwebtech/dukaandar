@@ -247,6 +247,8 @@ class CustomerController extends Controller
             'customer' => $customer,
             'issuances' => $issuances,
             'availableCoupons' => $availableCoupons,
+            // WhatsApp W4: null unless the store has connected WhatsApp (the page then keeps its wa.me button)
+            'whatsapp' => \App\Services\WhatsApp\WhatsappSender::customerPanel($store, $customer),
         ]);
     }
 
@@ -273,7 +275,8 @@ class CustomerController extends Controller
             if ($coupons->customerHasActiveIssuance($customer, $coupon)) {
                 return false;
             }
-            $coupons->issue($coupon, $customer);
+            // WhatsApp W5: sent from the connected number when the coupon switch is on (after the commit)
+            \App\Services\WhatsApp\AutoSend::couponsIssued($store, $customer, [$coupons->issue($coupon, $customer)]);
 
             return true;
         }, 3);

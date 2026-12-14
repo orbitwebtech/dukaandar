@@ -13,6 +13,11 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->web(append: [
             \App\Http\Middleware\HandleInertiaRequests::class,
+        ]);        
+        $middleware->trustProxies(at: ['127.0.0.1', '::1']);
+        // WhatsApp W2: Meta can't send a CSRF token; the webhook checks Meta's signature instead (WhatsappWebhookController)
+        $middleware->validateCsrfTokens(except: [
+            'webhooks/whatsapp',
         ]);
         $middleware->alias([
             'system_role' => \App\Http\Middleware\EnsureSystemRole::class,

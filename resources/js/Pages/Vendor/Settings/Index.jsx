@@ -7,6 +7,7 @@ import Label from '@/Components/Label';
 import TextInput from '@/Components/TextInput';
 import Button from '@/Components/Button';
 import { applyTheme, normalizeHex, DEFAULT_PRIMARY } from '@/lib/theme';
+import WhatsappSettings from '@/Components/Settings/WhatsappSettings';
 
 const TABS = [
     { id: 'shop', label: 'Shop Profile' },
@@ -38,9 +39,11 @@ function Field({ label, children, required }) {
     );
 }
 
-export default function Settings({ settings = {}, tenant = {} }) {
+export default function Settings({ settings = {}, tenant = {}, whatsapp = null }) {
     const url = useStorePath();
     const [activeTab, setActiveTab] = useState('shop');
+    // WhatsApp W1: the tab exists only when the server's Meta app is configured (whatsapp is null otherwise)
+    const tabs = whatsapp ? [...TABS, { id: 'whatsapp', label: 'WhatsApp' }] : TABS;
 
     const { data, setData, post, processing, errors } = useForm({
         shop_name: settings.shop_name || '',
@@ -106,7 +109,7 @@ export default function Settings({ settings = {}, tenant = {} }) {
             {/* Tab Bar */}
             <div className="mb-6 border-b border-gray-200">
                 <nav className="-mb-px flex gap-1 overflow-x-auto">
-                    {TABS.map((tab) => (
+                    {tabs.map((tab) => (
                         <button
                             key={tab.id}
                             onClick={() => setActiveTab(tab.id)}
@@ -437,6 +440,12 @@ export default function Settings({ settings = {}, tenant = {} }) {
                                 {errors.review_text && (
                                     <p className="mt-1 text-sm text-red-500">{errors.review_text}</p>
                                 )}
+                                {whatsapp?.account?.status === 'connected' && (
+                                    <p className="mt-1 text-xs text-gray-500">
+                                        Used when WhatsApp opens on your device. Requests sent from your connected WhatsApp number use the
+                                        message Meta approved (see the WhatsApp tab), with your Google review link.
+                                    </p>
+                                )}
                             </Field>
                             <Field label="Re-prompt Interval (days)">
                                 <TextInput
@@ -478,13 +487,17 @@ export default function Settings({ settings = {}, tenant = {} }) {
                     </Card>
                 )}
 
-                {/* Save Button */}
-                <div className="mt-6 flex justify-end">
-                    <Button type="submit" loading={processing}>
-                        Save Settings
-                    </Button>
-                </div>
+                {/* Save Button (the WhatsApp tab has its own actions, outside this form) */}
+                {activeTab !== 'whatsapp' && (
+                    <div className="mt-6 flex justify-end">
+                        <Button type="submit" loading={processing}>
+                            Save Settings
+                        </Button>
+                    </div>
+                )}
             </form>
+
+            {activeTab === 'whatsapp' && whatsapp && <WhatsappSettings whatsapp={whatsapp} />}
         </VendorLayout>
     );
 }

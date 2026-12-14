@@ -1,6 +1,7 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { useState, useRef } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
+import WaStatusLine, { useWhatsappStatusRefresh } from '@/Components/WhatsappStatusLine';
 import SkuTag from '@/Components/SkuTag';
 import { useStorePath, useCan } from '@/lib/storePath';
 import { waLink, normalizePhone } from '@/lib/whatsapp';
@@ -22,7 +23,7 @@ const capitalize = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
 const offerKindLabel = { item: 'Item offer', order: 'Order discount', reward: 'Special price' };
 const cleanPhone = normalizePhone;
 
-export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null }) {
+export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null, whatsapp = null }) {
     const url = useStorePath();
     const can = useCan();
     const [showReviewModal, setShowReviewModal] = useState(false);
@@ -149,6 +150,59 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
             handleSendWhatsApp();
         }
     };
+
+    // ---- WhatsApp W2: send from the store's connected number (Cloud API) ----
+    // whatsapp is null when the store hasn't connected WhatsApp: the buttons above keep opening WhatsApp on this device.
+    // Connected but the invoice template not approved yet: the same, with a note.
+    const waInvoiceReady = !!whatsapp && whatsapp.templates?.invoice === 'APPROVED';
+    const waInvoice = whatsapp?.invoice ?? null;
+    const [waSending, setWaSending] = useState(false);
+    // W3: the review request from the connected number - needs the approved template, the shop's Google review link
+    // (reviewPreview is null without it) and customers.update (the route's permission); otherwise WhatsApp opens here
+    const waReviewReady = !!whatsapp && whatsapp.templates?.review === 'APPROVED' && !!whatsapp.reviewPreview
+        && can('customers.update') && !customerDeleted;
+    const waReview = whatsapp?.review ?? null;
+    const [waReviewSending, setWaReviewSending] = useState(false);
+
+    const sendReviewFromNumber = () => {
+        if (!order.customer?.whatsapp) return;
+        router.post(url(`/orders/${order.id}/whatsapp/review`), {}, {
+            preserveScroll: true,
+            onStart: () => setWaReviewSending(true),
+            onFinish: () => setWaReviewSending(false),
+            onSuccess: () => setShowReviewModal(false),
+        });
+    };
+
+    const sendInvoiceFromNumber = () => {
+        if (!order.customer?.whatsapp) return;
+        router.post(url(`/orders/${order.id}/whatsapp/invoice`), {}, {
+            preserveScroll: true,
+            onStart: () => setWaSending(true),
+            onFinish: () => setWaSending(false),
+            onSuccess: (page) => {
+                if (!page.props.flash?.error && settings.google_review_link) setShowReviewModal(true);
+            },
+        });
+    };
+
+    // W4: a coupon from the connected number - needs the approved coupon template and coupons.update (the route's
+    // permissions, like "Issue Coupon"); otherwise the coupon's button opens WhatsApp on this device
+    const waCouponReady = !!whatsapp && whatsapp.templates?.coupon === 'APPROVED' && can('coupons.update') && can('customers.read');
+    const waCouponMessages = whatsapp?.coupons?.messages ?? {};
+    const [waCouponSending, setWaCouponSending] = useState(null); // the issuance id being sent
+
+    const sendCouponFromNumber = (coupon) => {
+        if (!order.customer?.whatsapp) return;
+        router.post(url(`/customers/${order.customer.id}/coupons/${coupon.id}/whatsapp`), {}, {
+            preserveScroll: true,
+            onStart: () => setWaCouponSending(coupon.id),
+            onFinish: () => setWaCouponSending(null),
+        });
+    };
+
+    // Delivery status arrives from Meta's webhook: the WhatsApp panel is refreshed for a minute while a message is on its way
+    useWhatsappStatusRefresh([waInvoice, waReview, ...Object.values(waCouponMessages)]);
 
     // ---- Google review ----
     const buildReviewMessage = () => {
@@ -307,27 +361,40 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                             </div>
                         </a>
 
-                        {/* Share on WhatsApp (with PDF on mobile) */}
+                        {/* Share on WhatsApp: from the connected number (W2), else with PDF on mobile / link on desktop */}
                         <button
                             type="button"
-                            onClick={handleSharePdf}
-                            disabled={!order.customer?.whatsapp}
+                            onClick={waInvoiceReady ? sendInvoiceFromNumber : handleSharePdf}
+                            disabled={!order.customer?.whatsapp || waSending}
                             className="flex items-center gap-3 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4 hover:border-emerald-400 hover:shadow-sm transition text-left disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                             <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-emerald-100 flex items-center justify-center">
                                 <Send className="h-5 w-5 text-emerald-600" />
                             </div>
                             <div>
-                                <p className="text-sm font-semibold text-emerald-800">Send on WhatsApp</p>
-                                <p className="text-xs text-emerald-600">{isMobile ? 'Share PDF + message' : 'Opens WhatsApp with message + invoice link'}</p>
+                                <p className="text-sm font-semibold text-emerald-800">{waSending ? 'Sending…' : 'Send on WhatsApp'}</p>
+                                <p className="text-xs text-emerald-600">
+                                    {waInvoiceReady
+                                        ? `Sends the PDF from ${whatsapp.number || 'your WhatsApp number'}`
+                                        : (isMobile ? 'Share PDF + message' : 'Opens WhatsApp with message + invoice link')}
+                                </p>
                             </div>
                         </button>
                     </div>
 
+                    {/* WhatsApp W2: the latest invoice sent from the connected number */}
+                    <WaStatusLine message={waInvoice} className="mt-3" />
+                    {whatsapp && !waInvoiceReady && (
+                        <p className="mt-3 text-xs text-amber-700">
+                            The invoice message template is waiting for Meta's approval, so "Send on WhatsApp" opens WhatsApp on this device for now.
+                        </p>
+                    )}
+
                     {/* WhatsApp message preview */}
                     <div className="mt-4 rounded-lg bg-white border border-gray-200 p-3">
                         <p className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-1.5">WhatsApp Message Preview</p>
-                        <p className="text-sm text-gray-700 whitespace-pre-wrap">{buildInvoiceMessage()}</p>
+                        <p className="text-sm text-gray-700 whitespace-pre-wrap">{waInvoiceReady ? whatsapp.invoicePreview : buildInvoiceMessage()}</p>
+                        {waInvoiceReady && <p className="mt-1.5 text-xs text-gray-400">The invoice PDF is attached to the message.</p>}
                     </div>
                 </Card>
 
@@ -347,11 +414,12 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                 </p>
                                 <div className="flex flex-wrap gap-2 mt-3">
                                     <button
-                                        onClick={() => sendReview(true)}
-                                        disabled={!order.customer?.whatsapp}
+                                        onClick={waReviewReady ? sendReviewFromNumber : () => sendReview(true)}
+                                        disabled={!order.customer?.whatsapp || waReviewSending}
+                                        title={waReviewReady ? `Sends from ${whatsapp.number || 'your WhatsApp number'}` : undefined}
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
-                                        <Send className="h-4 w-4" /> Send review request on WhatsApp
+                                        <Send className="h-4 w-4" /> {waReviewSending ? 'Sending…' : 'Send review request on WhatsApp'}
                                     </button>
                                     {/* Customers audit follow-up (approved 2026-12-07): the button needs customers.update, like the
                                         route it calls (the server still checks it) */}
@@ -371,6 +439,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                         </button>
                                     )}
                                 </div>
+                                <WaStatusLine message={waReview} className="mt-2" />
                             </div>
                         </div>
                     </Card>
@@ -405,18 +474,28 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                                 {minVal > 0 && ' · '}
                                                 Expires {c.expires_at ? new Date(c.expires_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
                                             </p>
+                                            {/* W4: the latest time this coupon was sent from the connected number */}
+                                            <WaStatusLine message={waCouponMessages[c.id]} className="mt-1" />
                                         </div>
                                         <button
-                                            onClick={() => sendCouponWhatsApp(c)}
-                                            disabled={!order.customer?.whatsapp}
+                                            onClick={() => (waCouponReady ? sendCouponFromNumber(c) : sendCouponWhatsApp(c))}
+                                            disabled={!order.customer?.whatsapp || waCouponSending === c.id}
+                                            title={waCouponReady
+                                                ? (whatsapp.coupons?.previews?.[c.id] || `Sends from ${whatsapp.number || 'your WhatsApp number'}`)
+                                                : undefined}
                                             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
-                                            <Send className="h-4 w-4" /> Send on WhatsApp
+                                            <Send className="h-4 w-4" /> {waCouponSending === c.id ? 'Sending…' : 'Send on WhatsApp'}
                                         </button>
                                     </div>
                                 );
                             })}
                         </div>
+                        {whatsapp && whatsapp.templates?.coupon !== 'APPROVED' && (
+                            <p className="mt-3 text-xs text-amber-700">
+                                The coupon message template is waiting for Meta's approval, so "Send on WhatsApp" opens WhatsApp on this device for now.
+                            </p>
+                        )}
                     </Card>
                 )}
 
@@ -608,6 +687,13 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                     <p className="text-sm text-gray-500">
                         Share a Google review link with <span className="font-medium text-gray-700">{order.customer?.name || 'the customer'}</span> on WhatsApp.
                     </p>
+                    {/* W3: from the connected number with the approved template; the two below open WhatsApp on this device */}
+                    {waReviewReady && (
+                        <button type="button" onClick={sendReviewFromNumber} disabled={waReviewSending} className="flex w-full items-center gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-left hover:bg-emerald-100 transition disabled:opacity-50">
+                            <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-emerald-100 flex items-center justify-center"><Send className="h-4 w-4 text-emerald-600" /></div>
+                            <div><p className="text-sm font-medium text-gray-900">{waReviewSending ? 'Sending…' : 'Send review request'}</p><p className="text-xs text-gray-500">From {whatsapp.number || 'your WhatsApp number'}, with the approved message</p></div>
+                        </button>
+                    )}
                     <button type="button" onClick={() => sendReview(false)} className="flex w-full items-center gap-3 rounded-lg border border-gray-200 px-4 py-3 text-left hover:bg-gray-50 transition">
                         <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-blue-50 flex items-center justify-center"><ExternalLink className="h-4 w-4 text-blue-500" /></div>
                         <div><p className="text-sm font-medium text-gray-900">Share review link</p><p className="text-xs text-gray-400">Send only the Google review URL</p></div>

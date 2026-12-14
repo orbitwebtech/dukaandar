@@ -86,6 +86,16 @@ class CustomerWhatsappNormalizationTest extends TestCase
         }
     }
 
+    /** WhatsApp W2: the server sends to the same digits the wa.me links use (normalizePhone, the JS test's "links") */
+    public function test_whatsapp_link_digits_match_the_shared_fixture(): void
+    {
+        $this->assertGreaterThanOrEqual(10, count($this->fixture['links']));
+        foreach ($this->fixture['links'] as [$stored, $digits]) {
+            $this->assertSame($digits, Customer::whatsappLinkDigits($stored), $stored);
+        }
+        $this->assertSame('', Customer::whatsappLinkDigits(null));
+    }
+
     // ------------------------------------------------------------------ customers form
 
     /** C1 */

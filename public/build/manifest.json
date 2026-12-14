@@ -179,6 +179,14 @@
       "_trending-up-B4T1j9ZF.js"
     ]
   },
+  "_WhatsappStatusLine-B03-02o9.js": {
+    "file": "assets/WhatsappStatusLine-B03-02o9.js",
+    "name": "WhatsappStatusLine",
+    "imports": [
+      "_jsx-runtime-BhPMO2zw.js",
+      "_createLucideIcon-B3jvwAr7.js"
+    ]
+  },
   "_arrow-left-CjYwtagk.js": {
     "file": "assets/arrow-left-CjYwtagk.js",
     "name": "arrow-left",
@@ -360,13 +368,6 @@
       "_createLucideIcon-B3jvwAr7.js"
     ]
   },
-  "_phone-D9sT9-jJ.js": {
-    "file": "assets/phone-D9sT9-jJ.js",
-    "name": "phone",
-    "imports": [
-      "_createLucideIcon-B3jvwAr7.js"
-    ]
-  },
   "_plus-BZG5kXTQ.js": {
     "file": "assets/plus-BZG5kXTQ.js",
     "name": "plus",
@@ -514,7 +515,7 @@
     "isDynamicEntry": true
   },
   "resources/css/app.css": {
-    "file": "assets/app-BkIXOlSr.css",
+    "file": "assets/app-DsWuWsbT.css",
     "name": "app",
     "names": [
       "app.css"
@@ -869,7 +870,7 @@
     ]
   },
   "resources/js/Pages/Vendor/Customers/Show.jsx": {
-    "file": "assets/Show-LhIooM8Y.js",
+    "file": "assets/Show-D9Fbeqrz.js",
     "name": "Show",
     "src": "resources/js/Pages/Vendor/Customers/Show.jsx",
     "isDynamicEntry": true,
@@ -882,7 +883,7 @@
       "_indian-rupee-CGYMcbDD.js",
       "_message-circle-BXmkkWIB.js",
       "_pencil-B9zlfeU8.js",
-      "_phone-D9sT9-jJ.js",
+      "_WhatsappStatusLine-B03-02o9.js",
       "_plus-BZG5kXTQ.js",
       "_printer-CFaebQd1.js",
       "_star-BBQ2zoBI.js",
@@ -1010,7 +1011,7 @@
     ]
   },
   "resources/js/Pages/Vendor/Orders/Show.jsx": {
-    "file": "assets/Show-Ch8jWLjT.js",
+    "file": "assets/Show-D3ejel2-.js",
     "name": "Show",
     "src": "resources/js/Pages/Vendor/Orders/Show.jsx",
     "isDynamicEntry": true,
@@ -1026,7 +1027,7 @@
       "_file-text-Db4EUh2t.js",
       "_message-circle-BXmkkWIB.js",
       "_pencil-B9zlfeU8.js",
-      "_phone-D9sT9-jJ.js",
+      "_WhatsappStatusLine-B03-02o9.js",
       "_star-BBQ2zoBI.js",
       "_trash-2-FrFffQbC.js",
       "_Badge-C1reorSr.js",
@@ -1297,13 +1298,14 @@
     ]
   },
   "resources/js/Pages/Vendor/Settings/Index.jsx": {
-    "file": "assets/Index-DRyLhhrX.js",
+    "file": "assets/Index-ZUuSIHg7.js",
     "name": "Index",
     "src": "resources/js/Pages/Vendor/Settings/Index.jsx",
     "isDynamicEntry": true,
     "imports": [
       "_jsx-runtime-BhPMO2zw.js",
       "_VendorLayout-CTflWlVK.js",
+      "_Badge-C1reorSr.js",
       "_Button-CGWrpUbm.js",
       "_Card-BzPOFY__.js",
       "_Label-BIzidNwR.js",
@@ -1312,7 +1314,7 @@
     ]
   },
   "resources/js/app.jsx": {
-    "file": "assets/app-fS2kRVEP.js",
+    "file": "assets/app-FJJtWW17.js",
     "name": "app",
     "src": "resources/js/app.jsx",
     "isEntry": true,
@@ -1366,7 +1368,7 @@
       "resources/js/Pages/Vendor/Settings/Index.jsx"
     ],
     "css": [
-      "assets/app-BkIXOlSr.css"
+      "assets/app-DsWuWsbT.css"
     ]
   }
 }

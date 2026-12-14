@@ -18,6 +18,9 @@ use App\Http\Controllers\Vendor\OfferReportController;
 use App\Http\Controllers\Vendor\PurchaseController;
 use App\Http\Controllers\Vendor\SettingController;
 use App\Http\Controllers\Vendor\ReportController;
+use App\Http\Controllers\Vendor\WhatsappConnectController;
+use App\Http\Controllers\Vendor\WhatsappMessageController;
+use App\Http\Controllers\WhatsappWebhookController;
 use App\Http\Controllers\Org\ExpenseController as OrgExpenseController;
 use App\Http\Controllers\Org\StoreController as OrgStoreController;
 use App\Http\Controllers\Org\TeamController;
@@ -61,6 +64,11 @@ Route::middleware('auth')->group(function () {
 Route::get('/i/{order}', [PublicInvoiceController::class, 'show'])
     ->middleware('signed')
     ->name('public.invoice');
+
+// WhatsApp W2: Meta's webhook for every connected store - public by necessity; POST is authenticated by Meta's
+// X-Hub-Signature-256 header (not a session), GET by the verify token. Exempt from CSRF in bootstrap/app.php.
+Route::get('/webhooks/whatsapp', [WhatsappWebhookController::class, 'verify'])->name('webhooks.whatsapp.verify');
+Route::post('/webhooks/whatsapp', [WhatsappWebhookController::class, 'handle'])->name('webhooks.whatsapp');
 
 // Authenticated, non-admin
 Route::middleware(['auth', 'verified', 'system_role:member'])->group(function () {
@@ -116,6 +124,10 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
     // coupon to any customer of the store (and see their name in the confirmation)
     Route::post('/customers/{customer}/issue-coupon', [CustomerController::class, 'issueCoupon'])
         ->middleware(['store.can:coupons.update', 'store.can:customers.read'])->name('customers.issue-coupon');
+    // WhatsApp W4: send an issued coupon from the store's connected number - the same permissions as issuing one
+    Route::post('/customers/{customer}/coupons/{issuance}/whatsapp', [WhatsappMessageController::class, 'sendCoupon'])
+        ->whereNumber('issuance')
+        ->middleware(['store.can:coupons.update', 'store.can:customers.read'])->name('customers.whatsapp.coupon');
     Route::get('/customers/{customer}/label', [CustomerController::class, 'printLabel'])
         ->middleware('store.can:customers.read')->name('customers.label');
     Route::post('/customers/{customer}/toggle-reviewed', [CustomerController::class, 'toggleReviewed'])
@@ -186,6 +198,12 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:orders.delete')->name('orders.destroy');
     Route::post('/orders/{order}/send-invoice', [OrderController::class, 'sendInvoice'])
         ->middleware('store.can:orders.update')->name('orders.send-invoice');
+    // WhatsApp W2: send the invoice PDF from the store's connected WhatsApp number
+    Route::post('/orders/{order}/whatsapp/invoice', [WhatsappMessageController::class, 'sendInvoice'])
+        ->middleware('store.can:orders.update')->name('orders.whatsapp.invoice');
+    // WhatsApp W3: send the Google review request (same permission as "Mark as reviewed")
+    Route::post('/orders/{order}/whatsapp/review', [WhatsappMessageController::class, 'sendReview'])
+        ->middleware('store.can:customers.update')->name('orders.whatsapp.review');
     Route::get('/orders/{order}/invoice-pdf', [OrderController::class, 'invoicePdf'])
         ->middleware('store.can:orders.read')->name('orders.invoice-pdf'); // F1 (Orders audit H5)
     // Offers Phase 3: the order form's offers preview (read-only JSON) - a new order's needs orders.create, an edit's
@@ -276,6 +294,18 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
         ->middleware('store.can:settings.update')->name('settings.update');
     Route::post('/settings/logo', [SettingController::class, 'uploadLogo'])
         ->middleware('store.can:settings.update')->name('settings.logo');
+
+    // WhatsApp W1: connect the store's WhatsApp Business app number (Meta Embedded Signup, coexistence)
+    Route::post('/settings/whatsapp/connect', [WhatsappConnectController::class, 'store'])
+        ->middleware('store.can:settings.update')->name('settings.whatsapp.connect');
+    Route::post('/settings/whatsapp/retry', [WhatsappConnectController::class, 'retry'])
+        ->middleware('store.can:settings.update')->name('settings.whatsapp.retry');
+    Route::post('/settings/whatsapp/templates/sync', [WhatsappConnectController::class, 'syncTemplates'])
+        ->middleware('store.can:settings.update')->name('settings.whatsapp.templates.sync');
+    Route::post('/settings/whatsapp/auto-send', [WhatsappConnectController::class, 'autoSend'])
+        ->middleware('store.can:settings.update')->name('settings.whatsapp.auto-send');
+    Route::delete('/settings/whatsapp', [WhatsappConnectController::class, 'destroy'])
+        ->middleware('store.can:settings.update')->name('settings.whatsapp.disconnect');
 });
 
 // Super admin

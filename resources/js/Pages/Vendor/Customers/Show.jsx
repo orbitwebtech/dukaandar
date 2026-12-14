@@ -12,6 +12,7 @@ import Card, { CardHeader } from '@/Components/Card';
 import Button from '@/Components/Button';
 import Modal from '@/Components/Modal';
 import Label from '@/Components/Label';
+import WaStatusLine, { useWhatsappStatusRefresh } from '@/Components/WhatsappStatusLine';
 
 const TYPE_BADGE = {
     new: 'gray',
@@ -57,11 +58,22 @@ const COUPON_STATE_BADGE = { active: 'success', used: 'gray', expired: 'danger' 
 // (Customer::updateStats on the server); drafts and cancelled orders are listed in the history but not counted
 const COUNTED_STATUSES = ['confirmed', 'delivered'];
 
-export default function CustomerShow({ customer, issuances = [], availableCoupons = [] }) {
+export default function CustomerShow({ customer, issuances = [], availableCoupons = [], whatsapp = null }) {
     const url = useStorePath();
     const can = useCan();
     const canUpdate = can('customers.update'); // CU-M6: Edit and Mark as Reviewed need it (the server checks it too)
     const [issueOpen, setIssueOpen] = useState(false);
+    // WhatsApp W4: an active coupon can be sent from the store's connected number - with the approved coupon template and
+    // the permissions of "Issue Coupon" (the route checks them too). whatsapp is null when WhatsApp isn't connected.
+    const waCouponReady = !!whatsapp && whatsapp.templates?.coupon === 'APPROVED' && can('coupons.update') && !!customer.whatsapp;
+    const waCouponMessages = whatsapp?.coupons?.messages ?? {};
+    const [waCouponSending, setWaCouponSending] = useState(null); // the issuance id being sent
+    const sendCouponOnWhatsapp = (issuance) => router.post(url(`/customers/${customer.id}/coupons/${issuance.id}/whatsapp`), {}, {
+        preserveScroll: true,
+        onStart: () => setWaCouponSending(issuance.id),
+        onFinish: () => setWaCouponSending(null),
+    });
+    useWhatsappStatusRefresh(Object.values(waCouponMessages));
     const [reviewSaving, setReviewSaving] = useState(false); // FA-L8: the review button is disabled while its request runs
     const orders = customer.orders || [];
     // CU-M1: the customer's saved totals - exactly the figures of the customer list and dashboard (confirmed and
@@ -273,6 +285,7 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Issued</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Expires</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Status</th>
+                                    {whatsapp && <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">WhatsApp</th>}
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
@@ -292,11 +305,34 @@ export default function CustomerShow({ customer, issuances = [], availableCoupon
                                                 {i.state.charAt(0).toUpperCase() + i.state.slice(1)}
                                             </Badge>
                                         </td>
+                                        {/* W4: send an active coupon from the connected number; the latest message's status */}
+                                        {whatsapp && (
+                                            <td className="px-4 py-3">
+                                                {waCouponReady && i.state === 'active' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => sendCouponOnWhatsapp(i)}
+                                                        disabled={waCouponSending === i.id}
+                                                        title={whatsapp.coupons?.previews?.[i.id] || `Sends from ${whatsapp.number || 'your WhatsApp number'}`}
+                                                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        <MessageCircle className="h-3.5 w-3.5" />
+                                                        {waCouponSending === i.id ? 'Sending…' : 'Send'}
+                                                    </button>
+                                                )}
+                                                <WaStatusLine message={waCouponMessages[i.id]} className="mt-1" />
+                                            </td>
+                                        )}
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
                     </div>
+                )}
+                {whatsapp && whatsapp.templates?.coupon !== 'APPROVED' && issuances.length > 0 && (
+                    <p className="px-6 py-3 text-xs text-amber-700">
+                        Coupons can be sent on WhatsApp once Meta approves the coupon message template (Settings → WhatsApp).
+                    </p>
                 )}
             </Card>
 

@@ -35,4 +35,19 @@ return [
         ],
     ],
 
+    // WhatsApp W1: Dukaandar's Meta app (a Tech Provider) and its Embedded Signup configuration (WhatsApp Business app
+    // onboarding, coexistence). The WhatsApp integration stays hidden until app_id, app_secret and config_id are all set.
+    // app_id, config_id and graph_version are public (the browser opens Meta's signup with them); the secret is not.
+    'meta' => [
+        'app_id' => env('META_APP_ID'),
+        'app_secret' => env('META_APP_SECRET'),
+        'config_id' => env('META_CONFIG_ID'),
+        'graph_version' => env('META_GRAPH_VERSION', 'v27.0'),
+        'webhook_verify_token' => env('META_WEBHOOK_VERIFY_TOKEN'),
+        // WhatsApp W2: false (default) = a message is sent right after the page's response, in the same PHP process - no
+        // queue worker needed (none runs in production). true = put on the queue (only where `queue:work` really runs).
+        // Either way `php artisan whatsapp:send-pending` sends anything left waiting.
+        'use_queue' => (bool) env('WHATSAPP_USE_QUEUE', false),
+    ],
+
 ];
