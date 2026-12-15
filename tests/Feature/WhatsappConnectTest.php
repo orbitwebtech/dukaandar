@@ -212,6 +212,30 @@ class WhatsappConnectTest extends TestCase
         $this->assertCount(1, $this->sent('DELETE', self::WABA . '/subscribed_apps'));
     }
 
+    public function test_disconnect_turns_automatic_sending_off_for_this_store_only_and_a_reconnect_starts_with_all_off(): void
+    {
+        $other = Store::create(['organization_id' => $this->owner->organization_id, 'name' => 'Other', 'slug' => 'other-store', 'status' => 'active']);
+        foreach (['whatsapp_auto_invoice', 'whatsapp_auto_review', 'whatsapp_auto_coupon'] as $key) {
+            $this->store->setSetting($key, '1');
+            $other->setSetting($key, '1');
+        }
+        $this->store->setSetting('whatsapp_number', '+919876500200'); // the shop's own number for the wa.me buttons: not WhatsApp API
+        $this->account();
+        $this->fakeMeta();
+
+        $this->delete("{$this->s()}/settings/whatsapp")->assertSessionHas('success', fn ($m) => str_contains($m, 'deleted its access token')
+            && str_contains($m, 'automatic sending off') && str_contains($m, 'Integrations → Connected apps')
+            && str_contains($m, 'Business Platform → Disconnect'));
+
+        $this->assertSame(0, $this->store->settings()->where('key', 'like', 'whatsapp_auto_%')->count());
+        $this->assertSame(3, $other->settings()->where('key', 'like', 'whatsapp_auto_%')->count(), 'another store keeps its switches');
+        $this->assertSame('+919876500200', $this->store->fresh()->getSetting('whatsapp_number'), 'the wa.me number is kept');
+
+        $this->connect()->assertSessionHas('success');
+        $auto = $this->get("{$this->s()}/settings")->viewData('page')['props']['whatsapp']['auto'];
+        $this->assertSame(['invoice' => false, 'review' => false, 'coupon' => false], $auto);
+    }
+
     public function test_disconnect_still_forgets_the_number_when_meta_is_unreachable(): void
     {
         $this->account();

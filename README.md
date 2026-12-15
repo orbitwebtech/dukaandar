@@ -152,6 +152,7 @@ Stores can connect their own WhatsApp Business app number (Meta "coexistence": t
    - Add the site's domain to the app's allowed domains for Facebook Login (Embedded Signup opens from Settings → WhatsApp).
 4. **Cron (recommended):** `*/5 * * * * cd /path/to/dukaandar && php artisan whatsapp:send-pending >> /dev/null 2>&1`. It sends any message still waiting after a minute, for example if PHP stopped right after a page response. It marks messages stuck "sending" for 10 minutes as failed, and never sends those again on its own.
 5. **Each store** then connects in Settings → WhatsApp and waits for Meta to approve its three message templates. Its automatic-sending switches (invoice, review request, coupon) are **off** until the store turns them on. Meta charges per message.
+6. **Disconnect** (Settings → WhatsApp) deletes the store's access token and templates here and turns its automatic-sending switches off; the store can connect again at any time. Meta has no API to revoke the token, so the shop also removes Dukaandar in Meta Business Settings → Integrations → Connected apps (and, for a WhatsApp Business app number, in the app: Settings → Account → Business Platform → Disconnect).
 
 ---
 

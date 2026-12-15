@@ -130,8 +130,10 @@ class WhatsappConnectController extends Controller
     }
 
     /**
-     * Forgets the number and its token here and stops Meta's webhooks for it (best effort). The number keeps working on
-     * the WhatsApp Business app; its link to the Cloud API is removed in the app itself. The message log is kept.
+     * Forgets the number and its token here, turns the automatic-sending switches off (a later connect starts with all
+     * off) and stops Meta's webhooks for it (best effort). Nothing can be sent from the website until the store connects
+     * again; the wa.me buttons keep working. Meta has no API to revoke the token: the shop removes Dukaandar in its
+     * Business Settings (and, for a WhatsApp Business app number, in the app). The message log is kept.
      */
     public function destroy(Store $store)
     {
@@ -146,11 +148,13 @@ class WhatsappConnectController extends Controller
 
         DB::transaction(function () use ($store, $account) {
             $store->whatsappTemplates()->delete();
+            $store->settings()->whereIn('key', AutoSend::SETTINGS)->delete();
             $account->delete();
         });
 
-        return back()->with('success', 'WhatsApp disconnected from Dukaandar. To remove the link completely, open the WhatsApp '
-            . 'Business app: Settings → Account → Business Platform → Disconnect.');
+        return back()->with('success', 'WhatsApp disconnected: Dukaandar deleted its access token and turned automatic sending off. '
+            . 'To remove Dukaandar\'s access at Meta too, open Meta Business Settings → Integrations → Connected apps and remove '
+            . 'Dukaandar. If the number is on the WhatsApp Business app, also open the app: Settings → Account → Business Platform → Disconnect.');
     }
 
     /**
