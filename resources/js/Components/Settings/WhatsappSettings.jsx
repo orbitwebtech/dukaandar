@@ -241,10 +241,10 @@ export default function WhatsappSettings({ whatsapp }) {
     );
 }
 
-// W5: the automatic messages, each off until the shop turns it on. Saved the moment a switch is flipped.
+// W5: the automatic messages, turned on by a new connection (user decision 2026-12-15). Saved the moment a switch is flipped.
+// The review request is never automatic: it is sent by hand from the order page.
 const AUTO_SWITCHES = [
     { purpose: 'invoice', label: 'Send the invoice automatically', help: 'When an order is created as Confirmed or Delivered, its invoice PDF is sent to the customer.' },
-    { purpose: 'review', label: 'Send the review request automatically', help: 'When an order is marked Delivered, the customer is asked for a Google review - once per order, and not if they are already marked as reviewed. Needs your Google review link (Review tab).' },
     { purpose: 'coupon', label: 'Send coupons automatically', help: 'When a coupon is issued to a customer (by hand or automatically after a purchase), it is sent to them.' },
 ];
 
@@ -254,7 +254,7 @@ function AutoSendCard({ auto, templates, canUpdate }) {
     const status = Object.fromEntries(templates.map((t) => [t.purpose, t.status]));
 
     const toggle = (purpose) => {
-        const next = { invoice: !!auto.invoice, review: !!auto.review, coupon: !!auto.coupon, [purpose]: !auto[purpose] };
+        const next = { invoice: !!auto.invoice, coupon: !!auto.coupon, [purpose]: !auto[purpose] };
         router.post(url('/settings/whatsapp/auto-send'), next, {
             preserveScroll: true,
             onStart: () => setSaving(true),
@@ -266,7 +266,7 @@ function AutoSendCard({ auto, templates, canUpdate }) {
         <Card>
             <CardHeader
                 title="Automatic sending"
-                subtitle="Messages sent by themselves from this number. Each one is off until you turn it on; you can always send by hand from the order and customer pages."
+                subtitle="Messages sent by themselves from this number. Both are turned on when you connect WhatsApp; you can turn either off, and you can always send by hand from the order and customer pages."
             />
             <ul className="divide-y divide-gray-100">
                 {AUTO_SWITCHES.map(({ purpose, label, help }) => {
@@ -297,6 +297,9 @@ function AutoSendCard({ auto, templates, canUpdate }) {
                     );
                 })}
             </ul>
+            <p className="border-t border-gray-100 pt-3 text-xs text-gray-500">
+                Review requests are sent by hand from the order page: open a Delivered order and press "Send review request on WhatsApp".
+            </p>
         </Card>
     );
 }

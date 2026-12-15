@@ -56,7 +56,7 @@ class SettingController extends Controller
             'templates' => $account
                 ? $store->whatsappTemplates()->orderBy('id')->get(['purpose', 'name', 'status', 'category', 'rejected_reason'])->toArray()
                 : [],
-            // W5: the automatic-sending switches (all off until turned on)
+            // W5: the automatic-sending switches (turned on by a new connection)
             'auto' => \App\Services\WhatsApp\AutoSend::switches($store),
         ];
     }

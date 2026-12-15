@@ -68,17 +68,26 @@ class WhatsappConnectController extends Controller
 
         try {
             // Every signup is a new onboarding: its two syncs are due again (Meta: once each, within 24 hours)
-            $account = DB::transaction(fn () => WhatsappAccount::updateOrCreate(['store_id' => $store->id], [
-                'waba_id' => $validated['waba_id'],
-                'phone_number_id' => $phoneNumberId,
-                'access_token' => $token,
-                'status' => WhatsappAccount::STATUS_PENDING,
-                'is_coexistence' => (bool) ($validated['coexistence'] ?? false),
-                'contacts_sync_requested_at' => null,
-                'history_sync_requested_at' => null,
-                'last_error' => null,
-                'connected_at' => null,
-            ]));
+            $account = DB::transaction(function () use ($store, $validated, $phoneNumberId, $token) {
+                $account = WhatsappAccount::updateOrCreate(['store_id' => $store->id], [
+                    'waba_id' => $validated['waba_id'],
+                    'phone_number_id' => $phoneNumberId,
+                    'access_token' => $token,
+                    'status' => WhatsappAccount::STATUS_PENDING,
+                    'is_coexistence' => (bool) ($validated['coexistence'] ?? false),
+                    'contacts_sync_requested_at' => null,
+                    'history_sync_requested_at' => null,
+                    'last_error' => null,
+                    'connected_at' => null,
+                ]);
+                // A NEW connection (the first one, or after Disconnect) turns automatic sending on (user decision
+                // 2026-12-15); a signup over an existing connection keeps the shop's choice
+                if ($account->wasRecentlyCreated) {
+                    foreach (AutoSend::SETTINGS as $key) $store->setSetting($key, '1');
+                }
+
+                return $account;
+            });
         } catch (UniqueConstraintViolationException) {
             return back()->with('error', 'This WhatsApp number is already connected to another store. Disconnect it there first.');
         }
@@ -116,7 +125,7 @@ class WhatsappConnectController extends Controller
             : back()->with('success', 'Template status refreshed.');
     }
 
-    /** W5: the automatic-sending switches (Settings -> WhatsApp); each is off until the shop turns it on. */
+    /** W5: the automatic-sending switches (Settings -> WhatsApp); both are turned on by a new connection (store()). */
     public function autoSend(Request $request, Store $store)
     {
         abort_unless(CloudApi::isConfigured(), 404);
@@ -130,8 +139,8 @@ class WhatsappConnectController extends Controller
     }
 
     /**
-     * Forgets the number and its token here, turns the automatic-sending switches off (a later connect starts with all
-     * off) and stops Meta's webhooks for it (best effort). Nothing can be sent from the website until the store connects
+     * Forgets the number and its token here, turns the automatic-sending switches off (a later connect turns them on
+     * again) and stops Meta's webhooks for it (best effort). Nothing can be sent from the website until the store connects
      * again; the wa.me buttons keep working. Meta has no API to revoke the token: the shop removes Dukaandar in its
      * Business Settings (and, for a WhatsApp Business app number, in the app). The message log is kept.
      */
@@ -152,9 +161,7 @@ class WhatsappConnectController extends Controller
             $account->delete();
         });
 
-        return back()->with('success', 'WhatsApp disconnected: Dukaandar deleted its access token and turned automatic sending off. '
-            . 'To remove Dukaandar\'s access at Meta too, open Meta Business Settings → Integrations → Connected apps and remove '
-            . 'Dukaandar. If the number is on the WhatsApp Business app, also open the app: Settings → Account → Business Platform → Disconnect.');
+        return back()->with('success', 'WhatsApp disconnected.'); // short by user decision 2026-12-15 (the Meta-side steps are in the README)
     }
 
     /**

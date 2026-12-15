@@ -86,6 +86,31 @@ class WhatsappConnectTest extends TestCase
         $this->assertCount(1, $this->sent('POST', 'app-1/uploads'), 'one sample document');
     }
 
+    public function test_a_new_connection_turns_both_automatic_sending_switches_on_but_a_signup_over_a_connection_keeps_the_shops_choice(): void
+    {
+        $this->fakeMeta();
+
+        $this->connect()->assertSessionHas('success');
+        $this->assertSame(['invoice' => true, 'coupon' => true],
+            $this->get("{$this->s()}/settings")->viewData('page')['props']['whatsapp']['auto'], 'a new connection: both on');
+
+        // the shop turns the coupon off; signing up again without disconnecting first keeps that choice
+        $this->post("{$this->s()}/settings/whatsapp/auto-send", ['invoice' => true, 'coupon' => false])->assertSessionHas('success');
+        $this->connect()->assertSessionHas('success');
+        $this->assertSame(['invoice' => true, 'coupon' => false],
+            $this->get("{$this->s()}/settings")->viewData('page')['props']['whatsapp']['auto']);
+        $this->assertNull($this->store->getSetting('whatsapp_auto_review'), 'there is no review switch');
+    }
+
+    public function test_a_failed_connection_turns_nothing_on(): void
+    {
+        $this->fakeMeta(['GET oauth/access_token' => Http::response(['error' => ['message' => 'This authorization code has expired.', 'code' => 100]], 400)]);
+
+        $this->connect()->assertSessionHas('error');
+
+        $this->assertSame(0, $this->store->settings()->where('key', 'like', 'whatsapp_auto_%')->count());
+    }
+
     public function test_the_settings_page_shows_the_connection_without_the_token(): void
     {
         $this->account();
@@ -212,10 +237,10 @@ class WhatsappConnectTest extends TestCase
         $this->assertCount(1, $this->sent('DELETE', self::WABA . '/subscribed_apps'));
     }
 
-    public function test_disconnect_turns_automatic_sending_off_for_this_store_only_and_a_reconnect_starts_with_all_off(): void
+    public function test_disconnect_turns_automatic_sending_off_for_this_store_only_and_a_reconnect_turns_it_on_again(): void
     {
         $other = Store::create(['organization_id' => $this->owner->organization_id, 'name' => 'Other', 'slug' => 'other-store', 'status' => 'active']);
-        foreach (['whatsapp_auto_invoice', 'whatsapp_auto_review', 'whatsapp_auto_coupon'] as $key) {
+        foreach (['whatsapp_auto_invoice', 'whatsapp_auto_coupon'] as $key) {
             $this->store->setSetting($key, '1');
             $other->setSetting($key, '1');
         }
@@ -223,17 +248,15 @@ class WhatsappConnectTest extends TestCase
         $this->account();
         $this->fakeMeta();
 
-        $this->delete("{$this->s()}/settings/whatsapp")->assertSessionHas('success', fn ($m) => str_contains($m, 'deleted its access token')
-            && str_contains($m, 'automatic sending off') && str_contains($m, 'Integrations → Connected apps')
-            && str_contains($m, 'Business Platform → Disconnect'));
+        $this->delete("{$this->s()}/settings/whatsapp")->assertSessionHas('success', 'WhatsApp disconnected.');
 
         $this->assertSame(0, $this->store->settings()->where('key', 'like', 'whatsapp_auto_%')->count());
-        $this->assertSame(3, $other->settings()->where('key', 'like', 'whatsapp_auto_%')->count(), 'another store keeps its switches');
+        $this->assertSame(2, $other->settings()->where('key', 'like', 'whatsapp_auto_%')->count(), 'another store keeps its switches');
         $this->assertSame('+919876500200', $this->store->fresh()->getSetting('whatsapp_number'), 'the wa.me number is kept');
 
         $this->connect()->assertSessionHas('success');
         $auto = $this->get("{$this->s()}/settings")->viewData('page')['props']['whatsapp']['auto'];
-        $this->assertSame(['invoice' => false, 'review' => false, 'coupon' => false], $auto);
+        $this->assertSame(['invoice' => true, 'coupon' => true], $auto, 'a reconnect is a new connection: both on again');
     }
 
     public function test_disconnect_still_forgets_the_number_when_meta_is_unreachable(): void

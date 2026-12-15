@@ -831,7 +831,6 @@ class OrderController extends Controller
             if (!$wasDelivered && $validated['status'] === 'delivered' && !$customer->trashed()) {
                 $fresh = $customer->fresh();
                 AutoSend::couponsIssued($store, $fresh, $coupons->autoIssueFor($fresh)); // WhatsApp W5 (after the commit)
-                AutoSend::orderDelivered($store, $order);
             }
 
             // 10. Stock history, the LAST step of the transaction: only the NET change per stock row (D2) - a delivered
@@ -954,7 +953,6 @@ class OrderController extends Controller
                 if ($delivering && !$customer->trashed()) {
                     $fresh = $customer->fresh();
                     AutoSend::couponsIssued($store, $fresh, $coupons->autoIssueFor($fresh)); // WhatsApp W5 (after the commit)
-                    AutoSend::orderDelivered($store, $order);
                 }
             }
 

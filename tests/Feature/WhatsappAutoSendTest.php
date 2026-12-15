@@ -15,10 +15,11 @@ use Tests\Concerns\StockLedgerFixtures;
 use Tests\TestCase;
 
 /**
- * WhatsApp W5: the automatic messages behind the three Settings -> WhatsApp switches, all OFF by default - the invoice
- * when an order is created Confirmed / Delivered, the review request when an order becomes Delivered (once per order, not
- * to a reviewed customer), a coupon when it is issued. Sent only after the save commits, and never in the way of an
- * order: a refusal or Meta error leaves the save exactly as without WhatsApp. Meta's API is faked.
+ * WhatsApp W5: the automatic messages behind the two Settings -> WhatsApp switches (turned on by a new connection) - the invoice
+ * when an order is created Confirmed / Delivered, a coupon when it is issued. The review request is never automatic
+ * (user decision 2026-12-15; the order page's button sends it - WhatsappReviewSendTest). Sent only after the save
+ * commits, and never in the way of an order: a refusal or Meta error leaves the save exactly as without WhatsApp.
+ * Meta's API is faked.
  */
 class WhatsappAutoSendTest extends TestCase
 {
@@ -35,9 +36,9 @@ class WhatsappAutoSendTest extends TestCase
         $this->fakeMeta();
     }
 
-    private function switches(bool $invoice = false, bool $review = false, bool $coupon = false)
+    private function switches(bool $invoice = false, bool $coupon = false)
     {
-        return $this->post("{$this->s()}/settings/whatsapp/auto-send", compact('invoice', 'review', 'coupon'));
+        return $this->post("{$this->s()}/settings/whatsapp/auto-send", compact('invoice', 'coupon'));
     }
 
     private function purposes(): array
@@ -45,9 +46,10 @@ class WhatsappAutoSendTest extends TestCase
         return WhatsappMessage::orderBy('id')->pluck('purpose')->all();
     }
 
-    public function test_everything_is_off_by_default(): void
+    // Without a saved switch nothing is sent (a store connected by the signup has both on: WhatsappConnectTest)
+    public function test_nothing_is_sent_without_a_saved_switch(): void
     {
-        $this->assertSame(['invoice' => false, 'review' => false, 'coupon' => false],
+        $this->assertSame(['invoice' => false, 'coupon' => false],
             $this->get("{$this->s()}/settings")->assertOk()->viewData('page')['props']['whatsapp']['auto']);
 
         $order = $this->createOrder([$this->line($this->cap, 1)]);
@@ -61,13 +63,17 @@ class WhatsappAutoSendTest extends TestCase
 
     public function test_the_switches_are_saved_and_need_settings_update(): void
     {
-        $this->switches(invoice: true, coupon: true)->assertSessionHas('success');
-        $this->assertSame(['invoice' => true, 'review' => false, 'coupon' => true],
+        $this->switches(invoice: true)->assertSessionHas('success');
+        $this->assertSame(['invoice' => true, 'coupon' => false],
             $this->get("{$this->s()}/settings")->viewData('page')['props']['whatsapp']['auto']);
         $this->assertSame('1', $this->store->getSetting('whatsapp_auto_invoice'));
-        $this->assertSame('0', $this->store->getSetting('whatsapp_auto_review'));
+        $this->assertSame('0', $this->store->getSetting('whatsapp_auto_coupon'));
 
-        $this->post("{$this->s()}/settings/whatsapp/auto-send", ['invoice' => true])->assertSessionHasErrors(['review', 'coupon']);
+        // there is no review switch: a sent 'review' is ignored and never saved
+        $this->post("{$this->s()}/settings/whatsapp/auto-send", ['invoice' => true, 'coupon' => true, 'review' => true])->assertSessionHas('success');
+        $this->assertNull($this->store->getSetting('whatsapp_auto_review'));
+
+        $this->post("{$this->s()}/settings/whatsapp/auto-send", ['invoice' => true])->assertSessionHasErrors(['coupon']);
 
         $staff = User::create(['organization_id' => $this->owner->organization_id, 'system_role' => 'member', 'email_verified_at' => now(),
             'name' => 'Staff', 'email' => 'staff@test.local', 'password' => 'password']);
@@ -94,35 +100,23 @@ class WhatsappAutoSendTest extends TestCase
         $this->assertCount(2, $this->sent('POST', self::PHONE . '/media'), 'each PDF uploaded');
     }
 
-    public function test_the_review_request_goes_out_once_when_an_order_becomes_delivered(): void
+    public function test_the_review_request_is_never_sent_automatically_only_by_the_order_page_button(): void
     {
-        $this->switches(review: true);
+        $this->switches(invoice: true, coupon: true);
+        $this->store->setSetting('whatsapp_auto_review', '1'); // an old switch row from before the decision is ignored
 
         $created = $this->createOrder([$this->line($this->cap, 1)]);                       // created as Delivered
         $quick = $this->createOrder([$this->line($this->cap, 1)], ['status' => 'confirmed']);
-        $this->assertSame([$created->id], WhatsappMessage::pluck('order_id')->all(), 'a confirmed order is not asked yet');
-
         $this->quick($quick, 'delivered')->assertSessionHas('success');                     // the status dropdown
         $edited = $this->createOrder([$this->line($this->cap, 1)], ['status' => 'confirmed']);
         $this->put("{$this->s()}/orders/{$edited->id}", $this->orderPayload([$this->line($this->cap, 1)]))->assertSessionHasNoErrors(); // the edit form
 
-        // undoing and redoing a delivery does not ask again
-        $this->quick($quick, 'confirmed');
-        $this->quick($quick, 'delivered');
+        $this->assertSame(['invoice', 'invoice', 'invoice'], $this->purposes(), 'only the invoices of the three new orders');
 
-        $this->assertSame([$created->id, $quick->id, $edited->id], WhatsappMessage::orderBy('id')->pluck('order_id')->all());
-        $this->assertSame(['review', 'review', 'review'], $this->purposes());
-        $this->assertSame('dukaandar_review_request', $this->sent('POST', self::PHONE . '/messages')->first()['template']['name']);
-    }
-
-    public function test_a_customer_already_marked_as_reviewed_is_not_asked(): void
-    {
-        $this->switches(review: true);
-        $this->customer->update(['reviewed_at' => now()]);
-
-        $this->createOrder([$this->line($this->cap, 1)]);
-
-        $this->assertSame([], $this->purposes());
+        // the order page button still sends it
+        $this->post("{$this->s()}/orders/{$quick->id}/whatsapp/review")->assertSessionHas('success');
+        $this->assertSame(['invoice', 'invoice', 'invoice', 'review'], $this->purposes());
+        $this->assertSame('dukaandar_review_request', $this->sent('POST', self::PHONE . '/messages')->last()['template']['name']);
     }
 
     public function test_a_coupon_goes_out_when_issued_by_hand_or_automatically(): void
@@ -144,33 +138,33 @@ class WhatsappAutoSendTest extends TestCase
 
     public function test_a_refusal_or_a_meta_error_never_gets_in_the_way_of_the_order(): void
     {
-        $this->switches(invoice: true, review: true);
+        $this->switches(invoice: true, coupon: true);
 
         // template not approved: nothing sent, the order is saved as usual
         $this->templates($this->store, ['invoice' => 'PENDING']);
         $first = $this->createOrder([$this->line($this->cap, 1)]);
-        $this->assertSame(['review'], $this->purposes());
+        $this->assertSame([], $this->purposes());
         $this->assertFalse((bool) $first->fresh()->invoice_sent);
 
-        // Meta down: the order is still created; the messages are saved as failed with the reason
+        // Meta down: the order is still created; the message is saved as failed with the reason
         $this->templates($this->store);
         $this->fakeMeta(['POST ' . self::PHONE . '/messages' => Http::response(['error' => ['message' => 'Service unavailable', 'code' => 2]], 503)]);
         $this->post($this->s() . '/orders', $this->orderPayload([$this->line($this->cap, 1)]))
             ->assertSessionHasNoErrors()->assertSessionHas('success', 'Order created successfully.');
-        $this->assertSame(['failed', 'failed'], WhatsappMessage::where('order_id', Order::max('id'))->pluck('status')->all());
+        $this->assertSame(['failed'], WhatsappMessage::where('order_id', Order::max('id'))->pluck('status')->all());
         $this->assertSame(8, $this->cap->fresh()->stock_qty, 'both orders saved and delivered');
     }
 
     public function test_nothing_is_sent_when_the_save_is_rolled_back(): void
     {
-        $this->switches(invoice: true, review: true, coupon: true);
+        $this->switches(invoice: true, coupon: true);
         $order = $this->createOrder([$this->line($this->cap, 1)]);
         WhatsappMessage::query()->delete();
         $this->fakeMeta(); // count Meta requests from here
 
         try {
             DB::transaction(function () use ($order) {
-                AutoSend::orderDelivered($this->store, $order);
+                AutoSend::orderCreated($this->store, $order);
                 AutoSend::couponsIssued($this->store, $this->customer, [app(\App\Services\CouponService::class)->issue($this->coupon(), $this->customer)]);
                 throw new \RuntimeException('refused');
             });
