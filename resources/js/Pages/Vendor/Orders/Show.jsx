@@ -114,15 +114,9 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
         if (!order.customer?.whatsapp) return;
         window.open(waLink(order.customer.whatsapp, buildInvoiceMessage()), '_blank');
 
-        // Mark as sent
-        router.post(url(`/orders/${order.id}/send-invoice`), {}, {
-            preserveState: true,
-            onFinish: () => {
-                if (settings.google_review_link) {
-                    setShowReviewModal(true);
-                }
-            },
-        });
+        // Mark as sent. The review box no longer opens by itself afterwards (bug report 2026-12-16: it popped up when the
+        // shop came back from the WhatsApp tab) - "Send review request on WhatsApp" in the review card opens it.
+        router.post(url(`/orders/${order.id}/send-invoice`), {}, { preserveState: true, preserveScroll: true });
     };
 
     // ---- Send via WhatsApp ----
@@ -146,12 +140,8 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                     text: buildInvoiceMessage(),
                     files: [file],
                 });
-                router.post(url(`/orders/${order.id}/send-invoice`), {}, {
-                    preserveState: true,
-                    onFinish: () => {
-                        if (settings.google_review_link) setShowReviewModal(true);
-                    },
-                });
+                // mark as sent; no review box by itself (as on desktop, 2026-12-16)
+                router.post(url(`/orders/${order.id}/send-invoice`), {}, { preserveState: true, preserveScroll: true });
             } else {
                 handleSendWhatsApp();
             }
