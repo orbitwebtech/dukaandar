@@ -6,6 +6,7 @@ use App\Jobs\SendWhatsappMessage;
 use App\Models\CouponIssuance;
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\ReviewDraft;
 use App\Models\Store;
 use App\Models\User;
 use App\Models\WhatsappAccount;
@@ -56,11 +57,15 @@ class WhatsappSender
     /**
      * WhatsApp W3: the Google review request for an order's customer. Same rules as the order page's review actions: the
      * shop's Google review link must be set, and a deleted customer is never asked (C2 - their review actions are hidden).
+     * Review suggestion (2026-12-16): with $reviewText the order's draft is saved and the message is the REVIEW_TEXT template
+     * - the review itself in the message ({{4}}) and its page ({{5}}, /r/{token}: copy the review, then open the Google link).
+     * Without it (no suggestion, or "Remove") the REVIEW template with the Google review link, as before (user decision
+     * 2026-12-16, option A: both templates). Either way the message row's purpose is 'review' (one review request per order).
      */
-    public static function reviewRequest(Store $store, Order $order, ?User $user): WhatsappMessage
+    public static function reviewRequest(Store $store, Order $order, ?User $user, ?string $reviewText = null): WhatsappMessage
     {
         self::account($store);
-        $template = self::approvedTemplate($store, TemplateCatalog::REVIEW);
+        $template = self::approvedTemplate($store, $reviewText !== null ? TemplateCatalog::REVIEW_TEXT : TemplateCatalog::REVIEW);
         if (!filled(trim((string) $store->getSetting('google_review_link')))) {
             throw new SendRefused('Add your Google review link in Settings → Review first.');
         }
@@ -68,6 +73,17 @@ class WhatsappSender
         if ($order->customer?->trashed()) throw new SendRefused('This customer has been deleted.');
         $to = self::recipient($order->customer);
         self::refuseDuplicate($store, TemplateCatalog::REVIEW, ['order_id' => $order->id]);
+
+        $draft = null;
+        $params = self::reviewParams($store, $order);
+        if ($reviewText !== null) {
+            if ($refusal = ReviewDraft::refusal($store, $order)) throw new SendRefused($refusal);
+            $draft = ReviewDraft::saveFor($store, $order, $reviewText, $user);
+            $params = self::reviewTextParams($store, $order, $draft->text, $draft->url());
+            if (mb_strlen(TemplateCatalog::preview(TemplateCatalog::REVIEW_TEXT, $params)) > TemplateCatalog::BODY_MAX_LENGTH) {
+                throw new SendRefused('This message is too long for WhatsApp. Shorten the suggested review.');
+            }
+        }
 
         $message = WhatsappMessage::create([
             'store_id' => $store->id,
@@ -78,9 +94,10 @@ class WhatsappSender
             'to_wa_id' => $to,
             'template_name' => $template->name,
             'language' => $template->language,
-            'params' => self::reviewParams($store, $order),
+            'params' => $params,
             'status' => WhatsappMessage::STATUS_QUEUED,
         ]);
+        $draft?->update(['sent_at' => now()]);
 
         self::dispatch($message);
 
@@ -189,6 +206,31 @@ class WhatsappSender
         ];
     }
 
+    /**
+     * 2026-12-16: {{1}}-{{3}} as reviewParams, {{4}} the suggested review on one line (Meta refuses new lines in a value),
+     * {{5}} the review suggestion's page (TemplateCatalog::REVIEW_TEXT).
+     */
+    public static function reviewTextParams(Store $store, Order $order, string $review, string $link): array
+    {
+        return [
+            ...array_slice(self::reviewParams($store, $order), 0, 3),
+            self::text($review, '', ReviewDraft::MAX_LENGTH),
+            self::text($link, ''),
+        ];
+    }
+
+    /**
+     * The order page's review box: the REVIEW_TEXT message with its page link, and "{{4}}" left where the review goes - the
+     * page fills in the text as it is typed (on one line, as it is sent).
+     */
+    public static function reviewTextPreview(Store $store, Order $order, string $link): string
+    {
+        $params = self::reviewTextParams($store, $order, 'x', $link);
+        $params[3] = '{{4}}';
+
+        return TemplateCatalog::preview(TemplateCatalog::REVIEW_TEXT, $params);
+    }
+
     /** {{1}} customer name, {{2}} shop name, {{3}} order number (TemplateCatalog::INVOICE). */
     public static function invoiceParams(Store $store, Order $order): array
     {
@@ -220,6 +262,9 @@ class WhatsappSender
             // W3: shown only when the shop has a Google review link (the page's review actions need it too)
             'reviewPreview' => filled($store->getSetting('google_review_link'))
                 ? TemplateCatalog::preview(TemplateCatalog::REVIEW, self::reviewParams($store, $order)) : null,
+            // review suggestion (2026-12-16): the message with the suggested review (REVIEW_TEXT), once the order has a draft
+            'reviewTextPreview' => ($draft = ReviewDraft::where('order_id', $order->id)->first())
+                ? self::reviewTextPreview($store, $order, $draft->url()) : null,
             'review' => $latest(TemplateCatalog::REVIEW),
             // W4: the customer's coupons ("Coupons issued to this customer"); empty for a deleted customer
             'coupons' => self::couponPanel($store, $order->customer),
@@ -278,10 +323,10 @@ class WhatsappSender
     }
 
     /** A template value: Meta refuses an empty one, new lines / tabs and more than 4 spaces in a row. */
-    private static function text(?string $value, string $fallback): string
+    private static function text(?string $value, string $fallback, int $max = 200): string
     {
         $value = trim(preg_replace('/\s+/u', ' ', (string) $value));
 
-        return $value === '' ? $fallback : mb_substr($value, 0, 200);
+        return $value === '' ? $fallback : mb_substr($value, 0, $max);
     }
 }

@@ -74,12 +74,15 @@ class WhatsappConnectTest extends TestCase
         $this->assertCount(1, $this->sent('POST', self::WABA . '/subscribed_apps'));
 
         $templates = WhatsappTemplate::where('store_id', $this->store->id)->orderBy('id')->get();
-        $this->assertSame(['invoice', 'review', 'coupon'], $templates->pluck('purpose')->all());
+        $this->assertSame(['invoice', 'review', 'review_text', 'coupon'], $templates->pluck('purpose')->all());
         $this->assertSame(['PENDING'], $templates->pluck('status')->unique()->values()->all());
-        $this->assertSame(['UTILITY', 'UTILITY', 'MARKETING'], $templates->pluck('category')->all());
+        $this->assertSame(['UTILITY', 'UTILITY', 'UTILITY', 'MARKETING'], $templates->pluck('category')->all());
 
         $submitted = $this->sent('POST', self::WABA . '/message_templates')->keyBy(fn ($r) => $r['name']);
-        $this->assertSame(['dukaandar_invoice', 'dukaandar_review_request', 'dukaandar_coupon'], $submitted->keys()->all());
+        $this->assertSame(['dukaandar_invoice', 'dukaandar_review_request', 'dukaandar_review_with_text', 'dukaandar_coupon'], $submitted->keys()->all());
+        $withText = $submitted['dukaandar_review_with_text']['components'][0];
+        $this->assertStringContainsString("use or change:\n\n\"{{4}}\"\n\nCopy it and post it here: {{5}}", $withText['text']);
+        $this->assertCount(5, $withText['example']['body_text'][0], 'one example per value');
         $invoice = $submitted['dukaandar_invoice']['components'];
         $this->assertSame(['type' => 'HEADER', 'format' => 'DOCUMENT', 'example' => ['header_handle' => ['sample-handle']]], $invoice[0]);
         $this->assertSame('en', $submitted['dukaandar_coupon']['language']);
@@ -157,28 +160,67 @@ class WhatsappConnectTest extends TestCase
         $this->assertSame(0, WhatsappAccount::count());
     }
 
-    public function test_a_failed_setup_step_stays_pending_and_retry_never_repeats_a_finished_sync(): void
+    /**
+     * User decision 2026-12-16: the coexistence syncs are optional. A number another app onboarded first (real case: the
+     * WhatsApp account was also subscribed by another CRM) gets Meta's "(#135000) Generic user error" for the sync - the
+     * store still connects; each sync is tried once and never again.
+     */
+    public function test_syncs_meta_refuses_do_not_block_the_connection_and_are_never_asked_again(): void
     {
-        $this->fakeMeta(['POST ' . self::PHONE . '/smb_app_data' => fn (Request $r) => $r['sync_type'] === 'history'
-            ? Http::response(['error' => ['message' => 'Temporary problem', 'code' => 2]], 500)
+        $refused = Http::response(['error' => ['message' => 'Generic user error', 'code' => 135000]], 400);
+        $this->fakeMeta(['POST ' . self::PHONE . '/smb_app_data' => $refused]);
+
+        $this->connect()->assertSessionHas('success')->assertSessionMissing('error');
+        $account = $this->store->whatsappAccount()->first();
+        $this->assertSame('connected', $account->status);
+        $this->assertNull($account->last_error);
+        $this->assertSame('+91 99999 00000', $account->display_phone_number);
+        $this->assertNotNull($account->contacts_sync_requested_at, 'tried');
+        $this->assertNotNull($account->history_sync_requested_at, 'tried');
+        $this->assertSame(['smb_app_state_sync', 'history'], $this->sent('POST', self::PHONE . '/smb_app_data')->map(fn ($r) => $r['sync_type'])->all(),
+            'each asked once');
+        $this->assertSame(4, WhatsappTemplate::count(), 'the templates are submitted');
+    }
+
+    public function test_only_one_refused_sync_still_connects_and_the_other_is_requested(): void
+    {
+        $this->fakeMeta(['POST ' . self::PHONE . '/smb_app_data' => fn (Request $r) => $r['sync_type'] === 'smb_app_state_sync'
+            ? Http::response(['error' => ['message' => 'Generic user error', 'code' => 135000]], 400)
             : Http::response(['request_id' => 'req-1'])]);
 
-        $this->connect()->assertSessionHas('error', fn ($m) => str_contains($m, 'Temporary problem'));
+        $this->connect()->assertSessionHas('success');
+        $this->assertSame('connected', $this->store->whatsappAccount()->value('status'));
+        $this->assertSame(['smb_app_state_sync', 'history'], $this->sent('POST', self::PHONE . '/smb_app_data')->map(fn ($r) => $r['sync_type'])->all());
+    }
+
+    public function test_a_failed_required_step_stays_pending_names_the_step_and_retry_finishes_without_repeating_a_sync(): void
+    {
+        $this->fakeMeta(['GET ' . self::PHONE => Http::response(['error' => ['message' => 'Temporary problem', 'code' => 2]], 500)]);
+
+        $this->connect()->assertSessionHas('error', fn ($m) => str_contains($m, '(reading the WhatsApp number)') && str_contains($m, 'Temporary problem'));
         $account = $this->store->whatsappAccount()->first();
         $this->assertSame('pending', $account->status);
-        $this->assertStringContainsString('Temporary problem', $account->last_error);
-        $this->assertNotNull($account->contacts_sync_requested_at, 'saved the moment it succeeded');
-        $this->assertNull($account->history_sync_requested_at);
+        $this->assertStringContainsString('(reading the WhatsApp number): Temporary problem', $account->last_error);
+        $this->assertNull($account->contacts_sync_requested_at, 'no sync before the number is read');
         $this->assertSame(0, WhatsappTemplate::count(), 'templates wait until the number is connected');
+
+        $this->fakeMeta(['POST ' . self::WABA . '/subscribed_apps' => Http::response(['error' => ['message' => 'Try later', 'code' => 2]], 500)]);
+        $this->post("{$this->s()}/settings/whatsapp/retry")
+            ->assertSessionHas('error', fn ($m) => str_contains($m, '(subscribing Dukaandar to your WhatsApp account): Try later'));
 
         $this->fakeMeta();
         $this->post("{$this->s()}/settings/whatsapp/retry")->assertSessionHas('success');
         $account->refresh();
         $this->assertSame('connected', $account->status);
         $this->assertNull($account->last_error);
-        $this->assertSame(['history'], $this->sent('POST', self::PHONE . '/smb_app_data')->map(fn ($r) => $r['sync_type'])->all(),
-            'Meta accepts each sync only once: the contacts sync is not requested again');
-        $this->assertSame(3, WhatsappTemplate::count());
+        $this->assertCount(2, $this->sent('POST', self::PHONE . '/smb_app_data'));
+        $this->assertSame(4, WhatsappTemplate::count());
+
+        // once tried, a sync is never asked again (Meta accepts each only once)
+        $account->update(['status' => 'pending']);
+        $this->fakeMeta();
+        $this->post("{$this->s()}/settings/whatsapp/retry")->assertSessionHas('success');
+        $this->assertCount(0, $this->sent('POST', self::PHONE . '/smb_app_data'));
     }
 
     public function test_a_number_that_is_not_on_the_app_and_not_registered_is_never_registered_here(): void
@@ -209,7 +251,8 @@ class WhatsappConnectTest extends TestCase
         $this->assertSame(['APPROVED', null, 'm-1'], [$templates['invoice']->status, $templates['invoice']->rejected_reason, $templates['invoice']->meta_template_id]);
         $this->assertSame(['REJECTED', 'INVALID_FORMAT', 'MARKETING'], [$templates['review']->status, $templates['review']->rejected_reason, $templates['review']->category]);
         $this->assertSame(['FAILED', 'Too many variables for the message length.'], [$templates['coupon']->status, $templates['coupon']->rejected_reason]);
-        $this->assertSame(['dukaandar_coupon'], $this->sent('POST', self::WABA . '/message_templates')->map(fn ($r) => $r['name'])->all(), 'only the missing one is submitted');
+        $this->assertSame(['dukaandar_review_with_text', 'dukaandar_coupon'], $this->sent('POST', self::WABA . '/message_templates')->map(fn ($r) => $r['name'])->all(),
+            'only the missing ones are submitted (a store that connected before gets the new review template this way)');
         $this->assertCount(0, $this->sent('POST', 'app-1/uploads'), 'no sample document: the invoice template exists');
 
         $this->fakeMeta(['GET ' . self::WABA . '/message_templates' => Http::response(['data' => [
@@ -219,7 +262,7 @@ class WhatsappConnectTest extends TestCase
         $this->post("{$this->s()}/settings/whatsapp/templates/sync")->assertSessionHas('success');
         $coupon = WhatsappTemplate::where('store_id', $this->store->id)->where('purpose', 'coupon')->first();
         $this->assertSame(['PENDING', null, 'tpl-dukaandar_coupon'], [$coupon->status, $coupon->rejected_reason, $coupon->meta_template_id]);
-        $this->assertSame(3, WhatsappTemplate::count());
+        $this->assertSame(4, WhatsappTemplate::count());
     }
 
     public function test_disconnect_forgets_the_number_and_templates_but_keeps_the_message_log(): void

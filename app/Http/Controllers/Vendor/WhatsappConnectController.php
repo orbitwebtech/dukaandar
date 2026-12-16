@@ -165,13 +165,19 @@ class WhatsappConnectController extends Controller
     }
 
     /**
-     * The setup steps after the token exchange. Each one that Meta allows only once is saved the moment it succeeds, so a
-     * retry never repeats it. A failure leaves the account "pending" with the reason, for Retry setup.
+     * The setup steps after the token exchange. A failure of a required step (subscribing the app, reading the number)
+     * leaves the account "pending" with the step and the reason, for Retry setup.
+     * The two coexistence syncs are OPTIONAL (user decision 2026-12-16): Dukaandar never uses the synced contacts or chats,
+     * and Meta accepts each sync only once, for the number's FIRST onboarding, within 24 hours - so a number another app
+     * onboarded first (or a second signup) is refused (#135000 "Generic user error"). Each sync is asked at most once
+     * (its column is set when tried, success or not); a refusal is logged and the setup goes on.
      */
     private function finishSetup(Store $store, WhatsappAccount $account)
     {
+        $step = 'subscribing Dukaandar to your WhatsApp account';
         try {
             CloudApi::subscribeApp($account->waba_id, $account->access_token);
+            $step = 'reading the WhatsApp number';
             $details = CloudApi::phoneNumberDetails($account->phone_number_id, $account->access_token);
 
             if (!$account->is_coexistence && strtoupper((string) ($details['status'] ?? '')) !== 'CONNECTED') {
@@ -181,11 +187,18 @@ class WhatsappConnectController extends Controller
             if ($account->is_coexistence) {
                 foreach (self::SYNCS as $column => $syncType) {
                     if ($account->{$column}) continue;
-                    CloudApi::requestSync($account->phone_number_id, $account->access_token, $syncType);
-                    $account->update([$column => now()]);
+                    try {
+                        CloudApi::requestSync($account->phone_number_id, $account->access_token, $syncType);
+                    } catch (Throwable $e) {
+                        Log::info('WhatsApp coexistence sync not accepted by Meta; setup continues', [
+                            'store_id' => $store->id, 'sync_type' => $syncType, 'error' => CloudApi::errorMessage($e),
+                        ]);
+                    }
+                    $account->update([$column => now()]); // tried: never asked again
                 }
             }
 
+            $step = 'saving the connection';
             $account->update([
                 'display_phone_number' => $details['display_phone_number'] ?? null,
                 'verified_name' => $details['verified_name'] ?? null,
@@ -194,9 +207,9 @@ class WhatsappConnectController extends Controller
                 'last_error' => null,
             ]);
         } catch (Throwable $e) {
-            $reason = $this->explain($e);
+            $reason = $this->explain($e, $step);
             $account->update(['status' => WhatsappAccount::STATUS_PENDING, 'last_error' => mb_substr($reason, 0, 500)]);
-            Log::warning('WhatsApp setup incomplete', ['store_id' => $store->id, 'error' => CloudApi::errorMessage($e)]);
+            Log::warning('WhatsApp setup incomplete', ['store_id' => $store->id, 'step' => $step, 'error' => CloudApi::errorMessage($e)]);
 
             return back()->with('error', $reason);
         }
@@ -212,12 +225,12 @@ class WhatsappConnectController extends Controller
             : 'WhatsApp connected. The message templates were sent to Meta for approval.');
     }
 
-    /** Meta's error, in words a shop owner can act on. */
-    private function explain(Throwable $e): string
+    /** Meta's error, in words a shop owner can act on; $step names the setup step that failed. */
+    private function explain(Throwable $e, ?string $step = null): string
     {
         return match (CloudApi::errorCode($e)) {
             190 => 'Meta no longer accepts this connection (the access was removed or expired). Disconnect and connect WhatsApp again.',
-            default => 'WhatsApp setup did not finish: ' . CloudApi::errorMessage($e),
+            default => 'WhatsApp setup did not finish' . ($step ? " ({$step})" : '') . ': ' . CloudApi::errorMessage($e),
         };
     }
 }

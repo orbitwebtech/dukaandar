@@ -4,6 +4,7 @@ import { useStorePath, useCan } from '@/lib/storePath';
 import Card, { CardHeader } from '@/Components/Card';
 import Button from '@/Components/Button';
 import Badge from '@/Components/Badge';
+import Modal from '@/Components/Modal';
 
 // WhatsApp W1: Settings -> WhatsApp. Connects the store's WhatsApp Business app number through Meta Embedded Signup in
 // coexistence mode (the number keeps working on the app). The browser only collects the one-time code and the ids Meta
@@ -11,7 +12,7 @@ import Badge from '@/Components/Badge';
 
 const FB_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*facebook\.com$/;
 const FINISH_EVENTS = ['FINISH', 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'];
-const PURPOSE_LABELS = { invoice: 'Invoice', review: 'Review request', coupon: 'Coupon' };
+const PURPOSE_LABELS = { invoice: 'Invoice', review: 'Review request', review_text: 'Review request with suggested review', coupon: 'Coupon' };
 const STATUS_COLORS = { APPROVED: 'success', PENDING: 'warning', IN_APPEAL: 'warning', REJECTED: 'danger', FAILED: 'danger', PAUSED: 'danger', DISABLED: 'danger' };
 
 // Meta's JS SDK, loaded once and only when Connect is pressed.
@@ -142,10 +143,14 @@ export default function WhatsappSettings({ whatsapp }) {
         router.post(url(path), {}, { preserveScroll: true, onFinish: () => setBusy(false) });
     };
 
+    // asked in the app's own confirmation box (the theme's Modal), not the browser's confirm()
+    const [confirmDisconnect, setConfirmDisconnect] = useState(false);
     const disconnect = () => {
-        if (!window.confirm('Disconnect WhatsApp from Dukaandar? Your number keeps working on the WhatsApp Business app, but this website will stop sending messages from it.')) return;
         setBusy(true);
-        router.delete(url('/settings/whatsapp'), { preserveScroll: true, onFinish: () => setBusy(false) });
+        router.delete(url('/settings/whatsapp'), {
+            preserveScroll: true,
+            onFinish: () => { setBusy(false); setConfirmDisconnect(false); },
+        });
     };
 
     if (!account) {
@@ -184,7 +189,7 @@ export default function WhatsappSettings({ whatsapp }) {
                     title="WhatsApp"
                     subtitle="Messages are sent from this number"
                     action={canUpdate && (
-                        <Button type="button" variant="outline" size="sm" onClick={disconnect} disabled={busy}>Disconnect</Button>
+                        <Button type="button" variant="outline" size="sm" onClick={() => setConfirmDisconnect(true)} disabled={busy}>Disconnect</Button>
                     )}
                 />
                 <div className="flex flex-wrap items-center gap-3">
@@ -237,6 +242,21 @@ export default function WhatsappSettings({ whatsapp }) {
             )}
 
             {connected && <AutoSendCard auto={whatsapp.auto || {}} templates={templates} canUpdate={canUpdate} />}
+
+            <Modal show={confirmDisconnect} onClose={() => !busy && setConfirmDisconnect(false)} title="Disconnect WhatsApp?" maxWidth="md">
+                <div className="space-y-4 pt-1">
+                    <p className="text-sm text-gray-600">
+                        Your number keeps working on the WhatsApp Business app, but this website will stop sending messages from it.
+                        Automatic sending is turned off. You can connect again at any time.
+                    </p>
+                    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <Button type="button" variant="outline" onClick={() => setConfirmDisconnect(false)} disabled={busy}>Cancel</Button>
+                        <Button type="button" variant="danger" onClick={disconnect} loading={busy}>
+                            {busy ? 'Disconnecting…' : 'Disconnect'}
+                        </Button>
+                    </div>
+                </div>
+            </Modal>
         </div>
     );
 }

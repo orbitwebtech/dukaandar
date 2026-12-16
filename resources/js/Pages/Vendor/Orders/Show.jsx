@@ -12,7 +12,7 @@ import Modal from '@/Components/Modal';
 import { statusOptions, statusChangeConfirmation } from '@/lib/orderStatus';
 import {
     MessageCircle, Star, ExternalLink, Phone, User,
-    FileText, ChevronDown, Download, Send, ArrowLeft, CheckCircle, Pencil, Trash2,
+    FileText, ChevronDown, Download, Send, ArrowLeft, CheckCircle, Pencil, Trash2, Sparkles,
 } from 'lucide-react';
 
 const statusBadgeColor = { confirmed: 'blue', delivered: 'success', cancelled: 'danger', draft: 'gray' };
@@ -23,7 +23,16 @@ const capitalize = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
 const offerKindLabel = { item: 'Item offer', order: 'Order discount', reward: 'Special price' };
 const cleanPhone = normalizePhone;
 
-export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null, whatsapp = null }) {
+/** The XSRF token Laravel keeps in its cookie (for the review box's JSON requests). */
+const xsrfToken = () => {
+    try {
+        return decodeURIComponent(document.cookie.match(/XSRF-TOKEN=([^;]+)/)?.[1] || '');
+    } catch {
+        return '';
+    }
+};
+
+export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null, whatsapp = null, reviewDraft = null }) {
     const url = useStorePath();
     const can = useCan();
     const [showReviewModal, setShowReviewModal] = useState(false);
@@ -169,24 +178,98 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     // Send stays disabled, with the reason, until it can go: a customer number, the shop's Google review link
     // (reviewPreview is null without it), the template approved by Meta, customers.update (the route's permission).
     // A store that hasn't connected keeps the options that open WhatsApp here.
+    // (reviewBlockedReason is below the review suggestion: which template must be approved depends on the suggestion)
+    const waReview = whatsapp?.review ?? null;
+    const [waReviewSending, setWaReviewSending] = useState(false);
+
+    // ---- Review suggestion (approved 2026-12-16, built-in writer - no AI) ----
+    // "Suggest a review" writes a short review from what the customer bought; the shop can change it, "Try another" or
+    // remove it. With a suggestion, the review itself is in the message, with its page (copy the review, then open Google)
+    // instead of the Google link - a connected store sends the "review with text" template (2026-12-16, option A: "Remove"
+    // sends the link-only template), the wa.me message carries the text too. reviewText null = no suggestion in this
+    // message. The link stays the same for the order.
+    const canSuggestReview = can('customers.update') && !customerDeleted && !!settings.google_review_link && !!order.customer;
+    const [reviewText, setReviewText] = useState(reviewDraft?.text ?? null);
+    const [reviewUrl, setReviewUrl] = useState(reviewDraft?.url ?? null);
+    // the message with the suggestion, "{{4}}" where the review goes (filled in below as it is typed)
+    const [reviewTextPreview, setReviewTextPreview] = useState(whatsapp?.reviewTextPreview ?? null);
+    const [reviewBusy, setReviewBusy] = useState(false);
+    const [reviewError, setReviewError] = useState(null);
+    const withSuggestion = reviewText !== null && !!reviewUrl;
+    const suggestionEmpty = reviewText !== null && reviewText.trim() === '';
+    // the template value is one line (Meta refuses new lines in it) - shown exactly as it is sent
+    const reviewMessagePreview = (withSuggestion && reviewTextPreview)
+        ? reviewTextPreview.split('{{4}}').join(reviewText.replace(/\s+/g, ' ').trim())
+        : whatsapp?.reviewPreview || '—';
+
     const reviewBlockedReason = !whatsapp ? null
         : !order.customer?.whatsapp ? 'This customer has no WhatsApp number.'
         : customerDeleted ? 'This customer has been deleted.'
         : !whatsapp.reviewPreview ? 'Add your Google review link in Settings → Shop Profile first.'
-        : whatsapp.templates?.review !== 'APPROVED' ? 'Meta has not approved the review message yet. You can send it once it is approved.'
+        : withSuggestion && whatsapp.templates?.review_text !== 'APPROVED'
+            ? 'Meta has not approved the review message with the suggested review yet. You can send it once it is approved, or remove the suggestion.'
+        : !withSuggestion && whatsapp.templates?.review !== 'APPROVED' ? 'Meta has not approved the review message yet. You can send it once it is approved.'
         : !can('customers.update') ? 'You need permission to update customers to send it.'
         : null;
     const canSendReview = !!whatsapp && !reviewBlockedReason;
-    const waReview = whatsapp?.review ?? null;
-    const [waReviewSending, setWaReviewSending] = useState(false);
+
+    const reviewDraftRequest = async (method, path, body) => {
+        setReviewBusy(true);
+        setReviewError(null);
+        try {
+            const res = await fetch(url(path), {
+                method,
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                },
+                body: body ? JSON.stringify(body) : undefined,
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setReviewError(res.status === 403 ? 'You need permission to update customers to do this.'
+                    : json?.errors?.review_text?.[0] || json?.message || 'Something went wrong. Try again.');
+                return null;
+            }
+            setReviewUrl(json.url);
+            setReviewTextPreview(json.preview ?? null);
+            return json;
+        } catch {
+            setReviewError('Could not reach the server. Check your connection and try again.');
+            return null;
+        } finally {
+            setReviewBusy(false);
+        }
+    };
+
+    const suggestReview = async () => {
+        const json = await reviewDraftRequest('POST', `/orders/${order.id}/review-draft/suggest`);
+        if (json) setReviewText(json.text);
+    };
+
+    const suggestionBoxProps = {
+        text: reviewText,
+        setText: setReviewText,
+        busy: reviewBusy,
+        error: reviewError,
+        openedAt: reviewDraft?.opened_at ?? null,
+        onSuggest: suggestReview,
+        onRemove: () => { setReviewText(null); setReviewError(null); },
+    };
 
     const sendReviewFromNumber = () => {
-        if (!order.customer?.whatsapp) return;
-        router.post(url(`/orders/${order.id}/whatsapp/review`), {}, {
+        if (!order.customer?.whatsapp || suggestionEmpty) return;
+        setReviewError(null);
+        router.post(url(`/orders/${order.id}/whatsapp/review`), reviewText !== null ? { review_text: reviewText } : {}, {
             preserveScroll: true,
+            preserveState: true, // a refused send keeps the box open with what was typed
             onStart: () => setWaReviewSending(true),
             onFinish: () => setWaReviewSending(false),
-            onSuccess: () => setShowReviewModal(false),
+            onError: (errors) => setReviewError(errors.review_text || Object.values(errors)[0] || null),
+            onSuccess: (page) => { if (!page.props.flash?.error) setShowReviewModal(false); },
         });
     };
 
@@ -227,8 +310,11 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     useWhatsappStatusRefresh([waInvoice, waReview, ...Object.values(waCouponMessages)]);
 
     // ---- Google review ----
+    // the review suggestion's page when the box has one, else the Google review link
+    const reviewLink = () => (withSuggestion ? reviewUrl : settings.google_review_link || '');
+
     const buildReviewMessage = () => {
-        const link = settings.google_review_link || '';
+        const link = reviewLink();
         const tpl = settings.review_text;
         if (!tpl) return link;
         return tpl
@@ -237,10 +323,18 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
             .replace(/\[ReviewLink\]/g, link);
     };
 
+    // 2026-12-16: the suggested review itself goes in the wa.me message too (as typed - wa.me keeps new lines)
+    const suggestionLines = () => `Here is a short review you can use or change:\n\n"${reviewText.trim()}"`;
+
     const sendReview = (withText) => {
-        if (!order.customer?.whatsapp || !settings.google_review_link) return;
-        const msg = withText ? buildReviewMessage() : settings.google_review_link;
+        if (!order.customer?.whatsapp || !settings.google_review_link || suggestionEmpty) return;
+        const msg = !withSuggestion ? (withText ? buildReviewMessage() : reviewLink())
+            : withText ? `${buildReviewMessage()}\n\n${suggestionLines()}`
+            : `${suggestionLines()}\n\nCopy it and post it here: ${reviewUrl}`;
+        // WhatsApp opens first (a browser blocks a window opened after waiting for the server); the page's link is already
+        // known, and the text as the shop left it is saved straight after - long before the customer can open it
         window.open(waLink(order.customer.whatsapp, msg), '_blank');
+        if (withSuggestion) reviewDraftRequest('PUT', `/orders/${order.id}/review-draft`, { review_text: reviewText });
         setShowReviewModal(false);
     };
 
@@ -431,10 +525,12 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                                         : 'Send the review link via WhatsApp.'}
                                 </p>
                                 <div className="flex flex-wrap gap-2 mt-3">
+                                    {/* review suggestion (2026-12-16): every store opens the box first - it holds "Suggest a
+                                        review"; a store that hasn't connected still sends by opening WhatsApp from there */}
                                     <button
-                                        onClick={whatsapp ? () => setShowReviewModal(true) : () => sendReview(true)}
+                                        onClick={() => setShowReviewModal(true)}
                                         disabled={!order.customer?.whatsapp || waReviewSending}
-                                        title={whatsapp ? 'Shows the message before it is sent' : undefined}
+                                        title="Shows the message before it is sent"
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <Send className="h-4 w-4" /> {waReviewSending ? 'Sending…' : 'Send review request on WhatsApp'}
@@ -698,7 +794,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
             {/* ── Google Review Modal ── a connected store: the preview of the approved message, sent only on "Send" (nothing
                 opens on this device); a store that hasn't connected: the options that open WhatsApp here */}
             <Modal show={showReviewModal} onClose={() => setShowReviewModal(false)}
-                title={whatsapp ? 'Send the review request?' : 'Google review moklava chhe?'} maxWidth={whatsapp ? 'md' : 'sm'}>
+                title={whatsapp ? 'Send the review request?' : 'Google review moklava chhe?'} maxWidth={whatsapp || canSuggestReview ? 'md' : 'sm'}>
                 {whatsapp ? (
                 <div className="space-y-4 pt-1">
                     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
@@ -707,15 +803,16 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                         <dt className="text-gray-500">From</dt>
                         <dd className="text-gray-900">{whatsapp.number || 'Your WhatsApp number'}</dd>
                     </dl>
+                    {canSuggestReview && <ReviewSuggestionBox {...suggestionBoxProps} />}
                     <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                         <p className="mb-1.5 text-xs font-medium uppercase tracking-wider text-gray-400">Message</p>
-                        <p className="whitespace-pre-wrap text-sm text-gray-700">{whatsapp.reviewPreview || '—'}</p>
+                        <p className="whitespace-pre-wrap break-words text-sm text-gray-700">{reviewMessagePreview}</p>
                     </div>
                     {reviewBlockedReason && <p className="text-xs text-amber-700">{reviewBlockedReason}</p>}
                     <WaStatusLine message={waReview} />
                     <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                         <Button type="button" variant="outline" onClick={() => setShowReviewModal(false)}>Cancel</Button>
-                        <Button type="button" onClick={sendReviewFromNumber} disabled={!canSendReview || waReviewSending}>
+                        <Button type="button" onClick={sendReviewFromNumber} disabled={!canSendReview || waReviewSending || reviewBusy || suggestionEmpty}>
                             <Send className="h-4 w-4" /> {waReviewSending ? 'Sending…' : 'Send'}
                         </Button>
                     </div>
@@ -725,11 +822,12 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                     <p className="text-sm text-gray-500">
                         Share a Google review link with <span className="font-medium text-gray-700">{order.customer?.name || 'the customer'}</span> on WhatsApp.
                     </p>
-                    <button type="button" onClick={() => sendReview(false)} className="flex w-full items-center gap-3 rounded-lg border border-gray-200 px-4 py-3 text-left hover:bg-gray-50 transition">
+                    {canSuggestReview && <ReviewSuggestionBox {...suggestionBoxProps} />}
+                    <button type="button" onClick={() => sendReview(false)} disabled={reviewBusy || suggestionEmpty} className="flex w-full items-center gap-3 rounded-lg border border-gray-200 px-4 py-3 text-left hover:bg-gray-50 transition disabled:opacity-50 disabled:cursor-not-allowed">
                         <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-blue-50 flex items-center justify-center"><ExternalLink className="h-4 w-4 text-blue-500" /></div>
-                        <div><p className="text-sm font-medium text-gray-900">Share review link</p><p className="text-xs text-gray-400">Send only the Google review URL</p></div>
+                        <div><p className="text-sm font-medium text-gray-900">Share review link</p><p className="text-xs text-gray-400">{withSuggestion ? 'Send the suggested review and its link' : 'Send only the Google review URL'}</p></div>
                     </button>
-                    <button type="button" onClick={() => sendReview(true)} className="flex w-full items-center gap-3 rounded-lg border border-gray-200 px-4 py-3 text-left hover:bg-gray-50 transition">
+                    <button type="button" onClick={() => sendReview(true)} disabled={reviewBusy || suggestionEmpty} className="flex w-full items-center gap-3 rounded-lg border border-gray-200 px-4 py-3 text-left hover:bg-gray-50 transition disabled:opacity-50 disabled:cursor-not-allowed">
                         <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-amber-50 flex items-center justify-center"><Star className="h-4 w-4 text-amber-500" /></div>
                         <div><p className="text-sm font-medium text-gray-900">Share link + review text</p><p className="text-xs text-gray-400">Send with a pre-written review message</p></div>
                     </button>
@@ -755,5 +853,51 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                 </div>
             </Modal>
         </VendorLayout>
+    );
+}
+
+/** The longest suggested review (ReviewDraft::MAX_LENGTH - it is sent inside the WhatsApp message, max 1024 characters). */
+const REVIEW_MAX_LENGTH = 500;
+
+/**
+ * Review suggestion (2026-12-16): the review box's "Suggested review" - "Suggest a review" (built-in writer, from what the
+ * customer bought), then the editable text with "Try another" and "Remove". text null = no suggestion in this message.
+ */
+function ReviewSuggestionBox({ text, setText, busy, error, openedAt, onSuggest, onRemove }) {
+    return (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+            <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-wider text-amber-700">Suggested review</p>
+                {text !== null && (
+                    <div className="flex gap-3 text-xs">
+                        <button type="button" onClick={onSuggest} disabled={busy} className="font-medium text-amber-700 hover:underline disabled:opacity-50">
+                            {busy ? 'Writing…' : 'Try another'}
+                        </button>
+                        <button type="button" onClick={onRemove} disabled={busy} className="text-gray-500 hover:underline disabled:opacity-50">Remove</button>
+                    </div>
+                )}
+            </div>
+            {text === null ? (
+                <>
+                    <p className="mt-1 text-xs text-gray-600">
+                        Give the customer a short review, written from what they bought, to copy and post on Google. They can change it before posting.
+                    </p>
+                    <button type="button" onClick={onSuggest} disabled={busy}
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-800 hover:bg-amber-50 transition disabled:opacity-50 disabled:cursor-not-allowed">
+                        <Sparkles className="h-4 w-4" /> {busy ? 'Writing…' : 'Suggest a review'}
+                    </button>
+                </>
+            ) : (
+                <>
+                    <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={REVIEW_MAX_LENGTH} aria-label="Suggested review"
+                        className="mt-2 w-full rounded-lg border border-gray-300 bg-white p-2 text-sm text-gray-800 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-100" />
+                    <p className="mt-1 text-xs text-gray-500">
+                        The review is in the message, with a link to a page where the customer copies it and opens your Google review page.
+                        {openedAt ? ' The customer has opened it.' : ''}
+                    </p>
+                </>
+            )}
+            {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
+        </div>
     );
 }

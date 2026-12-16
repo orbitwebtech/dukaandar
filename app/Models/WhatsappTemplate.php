@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * WhatsApp W1: one of the three message templates the app creates on a store's WhatsApp Business account
+ * WhatsApp W1: one of the message templates (TemplateCatalog) the app creates on a store's WhatsApp Business account
  * (App\Services\WhatsApp\TemplateCatalog) and its Meta review status. Meta owns the status; FAILED is ours: the
  * template could not be submitted (the reason is in rejected_reason) and is submitted again by Refresh.
  */

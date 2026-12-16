@@ -14,7 +14,8 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        //
+        // Review suggestion (2026-12-16): the built-in writer - no AI service (user decision)
+        $this->app->bind(\App\Services\Review\ReviewWriter::class, \App\Services\Review\PhraseReviewWriter::class);
     }
 
     public function boot(): void

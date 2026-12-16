@@ -27,6 +27,9 @@ class StockLedgerOrderSourcesTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // WhatsApp off whatever the developer's .env holds: with real META_* keys the automatic sending (AutoSend, after
+        // the commit) reads the store's settings - an extra statement the ledger-order checks do not expect
+        config(['services.meta.app_id' => null, 'services.meta.app_secret' => null, 'services.meta.config_id' => null]);
         $this->setUpLedgerFixtures();
     }
 

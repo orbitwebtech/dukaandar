@@ -3,8 +3,11 @@
 namespace App\Services\WhatsApp;
 
 /**
- * WhatsApp W1: the three fixed message templates (English, decision 2026-12-11) the app creates on every connected
- * store's WhatsApp Business account. Meta must approve a template before a business-started message can use it.
+ * WhatsApp W1: the fixed message templates (English, decision 2026-12-11) the app creates on every connected store's
+ * WhatsApp Business account. Meta must approve a template before a business-started message can use it.
+ * 2026-12-16 (user decision, option A): a fourth one, REVIEW_TEXT - the review request WITH the suggested review in the
+ * message. REVIEW (link only) stays for a review request without a suggestion. A store that connected before gets the new
+ * one from "Refresh" in Settings → WhatsApp (TemplateService::sync submits what Meta does not have yet).
  * The texts are fixed: a changed text needs a new template name (Meta reviews it again). Meta may change the category it
  * was submitted with (e.g. UTILITY to MARKETING); the app keeps the category Meta assigned (TemplateService).
  * The values ({{1}}, {{2}}...) are filled in when sending (W2-W4), in the order of 'examples'.
@@ -15,7 +18,11 @@ class TemplateCatalog
 
     public const INVOICE = 'invoice';
     public const REVIEW = 'review';
+    public const REVIEW_TEXT = 'review_text';
     public const COUPON = 'coupon';
+
+    /** Meta's limit for a template body, also once its values are filled in (else the message fails, error 132005). */
+    public const BODY_MAX_LENGTH = 1024;
 
     /** @return array<string, array{name: string, category: string, document_header: bool, body: string, examples: string[]}> */
     public static function all(): array
@@ -37,6 +44,19 @@ class TemplateCatalog
                 'body' => "Hi {{1}}, thank you for your order {{2}} from {{3}}.\n\nWe would love to hear about your experience. "
                     . "Please leave us a review here: {{4}}\n\nThank you for your support!",
                 'examples' => ['Asha', 'ORD-0001', 'Sharma Fashion', 'https://g.page/r/sharma-fashion/review'],
+            ],
+            // {{1}} customer name, {{2}} order number, {{3}} shop name, {{4}} the suggested review (one line),
+            // {{5}} the review suggestion's page (/r/{token}: copy the review, then open the Google link).
+            self::REVIEW_TEXT => [
+                'name' => 'dukaandar_review_with_text',
+                'category' => 'UTILITY',
+                'document_header' => false,
+                'body' => "Hi {{1}}, thank you for your order {{2}} from {{3}}.\n\nWe would love to hear about your experience. "
+                    . "Here is a short review you can use or change:\n\n\"{{4}}\"\n\nCopy it and post it here: {{5}}\n\n"
+                    . "Thank you for your support!",
+                'examples' => ['Asha', 'ORD-0001', 'Sharma Fashion',
+                    'Really enjoyed shopping at Sharma Fashion. The Cotton Kurta looks great and the quality feels premium.',
+                    'https://example.com/r/k3J9xQ2mT7vB1nZ8pL4wR6yC'],
             ],
             // {{1}} customer name, {{2}} shop name, {{3}} coupon code, {{4}} the discount, {{5}} valid until.
             self::COUPON => [

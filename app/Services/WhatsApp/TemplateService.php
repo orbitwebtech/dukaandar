@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * WhatsApp W1: keeps a store's three templates (TemplateCatalog) in step with its WhatsApp Business account.
+ * WhatsApp W1: keeps a store's templates (TemplateCatalog) in step with its WhatsApp Business account.
  * Meta is read first: a template that is already there (connected before, or submitted by an earlier attempt) only has
  * its status copied, so nothing is submitted twice. A missing one is submitted; one that can't be submitted is saved as
  * FAILED with Meta's reason and submitted again by the next Refresh. A failure never stops the other templates.

@@ -63,6 +63,9 @@ class OrderOfferStatementOrderTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // WhatsApp off whatever the developer's .env holds: with real META_* keys the automatic sending (AutoSend, after
+        // the commit) reads the store's settings - an extra statement these windows do not expect
+        config(['services.meta.app_id' => null, 'services.meta.app_secret' => null, 'services.meta.config_id' => null]);
         $this->setUpLedgerFixtures();
         $this->kurtaCat = Category::create(['store_id' => $this->store->id, 'name' => 'Kurta']);
         $this->kurtaA = $this->product(['name' => 'Kurta A', 'sku' => 'KURTAA', 'selling_price' => 599, 'category_id' => $this->kurtaCat->id, 'stock_qty' => 100]);

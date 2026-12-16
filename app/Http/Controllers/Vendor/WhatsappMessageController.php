@@ -28,11 +28,16 @@ class WhatsappMessageController extends Controller
         return back()->with('success', 'Sending the invoice on WhatsApp. Its status appears below the button.');
     }
 
-    /** W3: the Google review request; same permission as "Mark as reviewed" (customers.update). */
+    /**
+     * W3: the Google review request; same permission as "Mark as reviewed" (customers.update). Review suggestion
+     * (2026-12-16): with review_text (the box's suggested review, as the shop left it) the message links to its copy page.
+     */
     public function sendReview(Request $request, Store $store, Order $order)
     {
+        $reviewText = $request->has('review_text') ? ReviewDraftController::validatedText($request) : null;
+
         try {
-            WhatsappSender::reviewRequest($store, $order, $request->user());
+            WhatsappSender::reviewRequest($store, $order, $request->user(), $reviewText);
         } catch (SendRefused $e) {
             return back()->with('error', $e->getMessage());
         }

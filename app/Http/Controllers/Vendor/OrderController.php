@@ -486,6 +486,8 @@ class OrderController extends Controller
             'activeCoupons' => $activeCoupons,
             // WhatsApp W2: null unless the store has connected WhatsApp (the page then keeps its wa.me buttons)
             'whatsapp' => \App\Services\WhatsApp\WhatsappSender::orderPanel($store, $order),
+            // Review suggestion (2026-12-16): the review text suggested to this order's customer (null before "Suggest a review")
+            'reviewDraft' => \App\Models\ReviewDraft::where('order_id', $order->id)->first()?->summary(),
         ]);
     }
 

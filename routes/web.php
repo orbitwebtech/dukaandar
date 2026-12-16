@@ -27,6 +27,8 @@ use App\Http\Controllers\Org\TeamController;
 use App\Http\Controllers\Admin\AdminDashboardController;
 use App\Http\Controllers\Admin\OrganizationController;
 use App\Http\Controllers\PublicInvoiceController;
+use App\Http\Controllers\PublicReviewController;
+use App\Http\Controllers\Vendor\ReviewDraftController;
 
 Route::get('/', function () {
     if (!auth()->check()) return redirect('/login');
@@ -70,6 +72,13 @@ Route::view('/data-deletion', 'legal.data-deletion')->name('legal.data-deletion'
 Route::get('/i/{order}', [PublicInvoiceController::class, 'show'])
     ->middleware('signed')
     ->name('public.invoice');
+
+// Review suggestion (2026-12-16): the page the review request links to (copy the suggested review, open the shop's
+// Google review link). Public - the long random token is the key; rate-limited.
+Route::get('/r/{token}', [PublicReviewController::class, 'show'])
+    ->where('token', '[A-Za-z0-9]{20,64}')
+    ->middleware('throttle:60,1')
+    ->name('public.review');
 
 // WhatsApp W2: Meta's webhook for every connected store - public by necessity; POST is authenticated by Meta's
 // X-Hub-Signature-256 header (not a session), GET by the verify token. Exempt from CSRF in bootstrap/app.php.
@@ -210,6 +219,11 @@ Route::prefix('store/{store}')->middleware(['auth', 'verified', 'system_role:mem
     // WhatsApp W3: send the Google review request (same permission as "Mark as reviewed")
     Route::post('/orders/{order}/whatsapp/review', [WhatsappMessageController::class, 'sendReview'])
         ->middleware('store.can:customers.update')->name('orders.whatsapp.review');
+    // Review suggestion (2026-12-16): suggest a review text / save the edited one (same permission as the review request)
+    Route::post('/orders/{order}/review-draft/suggest', [ReviewDraftController::class, 'suggest'])
+        ->middleware('store.can:customers.update')->name('orders.review-draft.suggest');
+    Route::put('/orders/{order}/review-draft', [ReviewDraftController::class, 'update'])
+        ->middleware('store.can:customers.update')->name('orders.review-draft.update');
     Route::get('/orders/{order}/invoice-pdf', [OrderController::class, 'invoicePdf'])
         ->middleware('store.can:orders.read')->name('orders.invoice-pdf'); // F1 (Orders audit H5)
     // Offers Phase 3: the order form's offers preview (read-only JSON) - a new order's needs orders.create, an edit's
