@@ -60,6 +60,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/account/password', [AuthController::class, 'updatePassword'])->name('password.update');
 });
 
+// Public legal pages (Meta App Review / App settings -> Basic): plain Blade, so the text is in the HTML without
+// JavaScript; open to everyone, logged in or not. The business details come from config/legal.php (.env).
+Route::view('/privacy-policy', 'legal.privacy')->name('legal.privacy');
+Route::view('/terms', 'legal.terms')->name('legal.terms');
+Route::view('/data-deletion', 'legal.data-deletion')->name('legal.data-deletion');
+
 // Public signed invoice URL — for sharing with customers via WhatsApp/SMS
 Route::get('/i/{order}', [PublicInvoiceController::class, 'show'])
     ->middleware('signed')

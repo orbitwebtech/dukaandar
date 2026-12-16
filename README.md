@@ -134,6 +134,7 @@ node --test "tests/js/*.test.mjs"    # JavaScript tests
 - Uploaded files live in `storage/app/public`. They are not in Git, so back them up with the database.
 - Never copy `public/hot` to a server. If it exists there, every page loads scripts from a dev server and shows a blank page.
 - Never deploy by copying a zip of a developer's working folder; deploy from Git.
+- **Legal pages:** `/privacy-policy`, `/terms` and `/data-deletion` are public (no login) and linked under the login and register forms. Set `LEGAL_BUSINESS_NAME`, `LEGAL_ADDRESS`, `LEGAL_EMAIL` and `LEGAL_JURISDICTION` in `.env` (a missing one shows as "(not set)"), then run `php artisan optimize`. Give Meta these URLs: Privacy Policy URL (App Review and App settings → Basic), Terms of Service URL, and User data deletion → "Data deletion instructions URL". Have the text checked before relying on it, and change `updated` in `config/legal.php` when the text changes.
 
 ### 3.1 WhatsApp (Cloud API, optional)
 

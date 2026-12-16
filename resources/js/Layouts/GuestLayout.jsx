@@ -20,6 +20,12 @@ export default function GuestLayout({ children }) {
             <div className="relative w-full max-w-md">
                 {children}
             </div>
+            {/* The public legal pages (plain Blade pages: full page loads, not Inertia links) */}
+            <nav className="relative mt-6 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-gray-500">
+                <a href="/privacy-policy" className="hover:text-primary-700 hover:underline">Privacy Policy</a>
+                <a href="/terms" className="hover:text-primary-700 hover:underline">Terms of Service</a>
+                <a href="/data-deletion" className="hover:text-primary-700 hover:underline">Data Deletion</a>
+            </nav>
         </div>
     );
 }
