@@ -50,4 +50,12 @@ return [
         'use_queue' => (bool) env('WHATSAPP_USE_QUEUE', false),
     ],
 
+    // Review suggestion (user decision 2026-12-16): Google Gemini (free tier) writes the suggested review. Without a key the
+    // order page's "Suggest a review" stays disabled - there is no other writer. The key is secret (server only).
+    'gemini' => [
+        'key' => env('GEMINI_API_KEY'),
+        'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+        'timeout' => (int) env('GEMINI_TIMEOUT', 15),
+    ],
+
 ];

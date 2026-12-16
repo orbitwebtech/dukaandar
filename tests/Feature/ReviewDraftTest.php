@@ -7,22 +7,22 @@ use App\Models\ReviewDraft;
 use App\Models\StoreUser;
 use App\Models\User;
 use App\Models\WhatsappMessage;
-use App\Services\Review\PhraseReviewWriter;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Http;
+use Tests\Concerns\FakesGemini;
 use Tests\Concerns\FakesWhatsappCloudApi;
 use Tests\Concerns\StockLedgerFixtures;
 use Tests\TestCase;
 
 /**
- * Review suggestion (approved 2026-12-16, built-in writer - no AI): "Suggest a review" in the order page's review box writes
- * a short review from what the customer bought; the review request then links to /r/{token}, where the customer copies it
+ * Review suggestion (approved 2026-12-16; Google Gemini writes it since the same day - faked here, see
+ * ReviewSuggestionGeminiTest for the Gemini side): "Suggest a review" in the order page's review box writes a short review
+ * from what the customer bought; the review request then links to /r/{token}, where the customer copies it
  * and opens the shop's Google review link. A connected store sends the "review with text" template (the review in the
  * message, {{5}} = the page link); without a suggestion the link-only review template, as before (option A, 2026-12-16).
  */
 class ReviewDraftTest extends TestCase
 {
-    use StockLedgerFixtures, FakesWhatsappCloudApi;
+    use StockLedgerFixtures, FakesWhatsappCloudApi, FakesGemini;
 
     private const LINK = 'https://g.page/r/ledger-store/review';
 
@@ -34,6 +34,7 @@ class ReviewDraftTest extends TestCase
         $this->setUpLedgerFixtures();
         $this->order = $this->createOrder([$this->line($this->shirt, 1), $this->line($this->cap, 2)]);
         $this->store->setSetting('google_review_link', self::LINK);
+        $this->fakeGemini();
     }
 
     private function suggest()
@@ -54,19 +55,19 @@ class ReviewDraftTest extends TestCase
         $this->fakeMeta();
     }
 
-    public function test_suggest_writes_a_review_from_the_shop_and_what_was_bought_with_a_page_link(): void
+    public function test_suggest_saves_geminis_review_with_a_page_link(): void
     {
+        $this->geminiReplies = ['"Lovely shopping at Ledger Store. The Cotton Shirt fits well and the Cap is great quality."'];
         $json = $this->suggest()->assertOk()->json();
 
         $draft = ReviewDraft::sole();
         $this->assertSame([$this->store->id, $this->order->id, $this->customer->id, $this->owner->id],
             [$draft->store_id, $draft->order_id, $draft->customer_id, $draft->user_id]);
         $this->assertSame(40, strlen($draft->token));
+        $this->assertSame('Lovely shopping at Ledger Store. The Cotton Shirt fits well and the Cap is great quality.', $json['text'],
+            'saved as Gemini wrote it, without the quotes around it');
         $this->assertSame($draft->text, $json['text']);
         $this->assertSame(url("/r/{$draft->token}"), $json['url']);
-        $this->assertStringContainsString('Ledger Store', $json['text']);
-        $this->assertStringContainsString('Cotton Shirt and Cap', $json['text'], 'both products, in the order of the lines');
-        $this->assertStringNotContainsString('{', $json['text']);
         $this->assertStringContainsString("use or change:\n\n\"{{4}}\"\n\nCopy it and post it here: {$json['url']}", $json['preview'],
             'the "review with text" message; the page fills in {{4}} as the text is typed');
         $this->assertNull($draft->sent_at);
@@ -81,28 +82,6 @@ class ReviewDraftTest extends TestCase
         $this->assertSame($first['url'], $second['url']);
         $this->assertSame(1, ReviewDraft::count());
         $this->assertSame($second['text'], ReviewDraft::sole()->text);
-    }
-
-    public function test_the_writer_names_at_most_two_products_skips_long_names_and_rewards_and_never_leaves_a_placeholder(): void
-    {
-        $writer = new PhraseReviewWriter();
-
-        $three = $this->createOrder([$this->line($this->saree, 1, $this->red), $this->line($this->shirt, 1), $this->line($this->cap, 1)]);
-        $longOnly = $this->createOrder([$this->line($this->product(['name' => str_repeat('Very long product name ', 3), 'sku' => 'LONG', 'stock_qty' => 5]), 1)]);
-
-        for ($i = 0; $i < 40; $i++) {
-            $text = $writer->write($this->store, $three->fresh());
-            $this->assertStringContainsString('Silk Saree and Cotton Shirt', $text);
-            $this->assertStringNotContainsString('Cap', $text);
-            $this->assertDoesNotMatchRegularExpression('/[{}]|\b(star|stars|rating)\b/i', $text, 'no placeholder, no score');
-
-            $general = $writer->write($this->store, $longOnly->fresh());
-            $this->assertStringNotContainsString('Very long', $general);
-            $this->assertStringContainsString('Ledger Store', $general);
-        }
-
-        $this->store->setSetting('shop_name', 'Sharma  Fashion ');
-        $this->assertStringContainsString('Sharma Fashion', $writer->write($this->store, $three->fresh()), 'the shop name setting wins');
     }
 
     public function test_no_suggestion_without_a_usable_google_link_or_for_a_deleted_customer(): void
@@ -264,7 +243,7 @@ class ReviewDraftTest extends TestCase
 
         $this->post("{$this->s()}/orders/{$this->order->id}/whatsapp/review", ['review_text' => '  '])
             ->assertSessionHasErrors('review_text');
-        $this->assertCount(0, Http::recorded());
+        $this->assertCount(0, $this->sent('POST', self::PHONE . '/messages'));
 
         $this->post("{$this->s()}/orders/{$this->order->id}/whatsapp/review")->assertSessionHas('success');
         $request = $this->sent('POST', self::PHONE . '/messages')->sole();

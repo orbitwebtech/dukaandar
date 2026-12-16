@@ -481,13 +481,12 @@ class OrderController extends Controller
             'order' => $order,
             'settings' => $settings,
             'invoiceLink' => $invoiceLink,
-            'orderVersion' => $this->orderVersion($order), // M3: sent back by the status / payment dropdowns
-            'allowedStatuses' => OrderStatusTransitions::allowedFrom($order->status), // M5: the others are greyed out
-            'activeCoupons' => $activeCoupons,
-            // WhatsApp W2: null unless the store has connected WhatsApp (the page then keeps its wa.me buttons)
-            'whatsapp' => \App\Services\WhatsApp\WhatsappSender::orderPanel($store, $order),
-            // Review suggestion (2026-12-16): the review text suggested to this order's customer (null before "Suggest a review")
-            'reviewDraft' => \App\Models\ReviewDraft::where('order_id', $order->id)->first()?->summary(),
+            'orderVersion' => $this->orderVersion($order),
+            'allowedStatuses' => OrderStatusTransitions::allowedFrom($order->status),
+            'activeCoupons' => $activeCoupons,            
+            'whatsapp' => \App\Services\WhatsApp\WhatsappSender::orderPanel($store, $order),            
+            'reviewDraft' => \App\Models\ReviewDraft::where('order_id', $order->id)->first()?->summary(),            
+            'reviewSuggestBlocked' => app(\App\Services\Review\ReviewSuggester::class)->unavailableReason($store),
         ]);
     }
 

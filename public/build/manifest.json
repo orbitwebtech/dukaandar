@@ -515,7 +515,7 @@
     "isDynamicEntry": true
   },
   "resources/css/app.css": {
-    "file": "assets/app-BpbSYRth.css",
+    "file": "assets/app-awrUtcj_.css",
     "name": "app",
     "names": [
       "app.css"
@@ -1011,7 +1011,7 @@
     ]
   },
   "resources/js/Pages/Vendor/Orders/Show.jsx": {
-    "file": "assets/Show-CMRxNHUe.js",
+    "file": "assets/Show-CNQREiM_.js",
     "name": "Show",
     "src": "resources/js/Pages/Vendor/Orders/Show.jsx",
     "isDynamicEntry": true,
@@ -1315,7 +1315,7 @@
     ]
   },
   "resources/js/app.jsx": {
-    "file": "assets/app-BtEOWehU.js",
+    "file": "assets/app-BhjvCbtm.js",
     "name": "app",
     "src": "resources/js/app.jsx",
     "isEntry": true,
@@ -1369,7 +1369,7 @@
       "resources/js/Pages/Vendor/Settings/Index.jsx"
     ],
     "css": [
-      "assets/app-BpbSYRth.css"
+      "assets/app-awrUtcj_.css"
     ]
   }
 }

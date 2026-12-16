@@ -157,7 +157,15 @@ Stores can connect their own WhatsApp Business app number (Meta "coexistence": t
 
 ### 3.2 Review suggestion
 
-On the order page, the review box has **Suggest a review**. It writes a short Google review from the shop name and the products bought, using built-in sentences: no AI service, no API key, and nothing leaves the server. The shop can edit it, press **Try another** or remove it.
+On the order page, the review box has **Suggest a review** (marked **AI**). **Google Gemini** writes a short Google review from the shop name and up to two product names, so it suits any kind of shop. The shop can edit it, press **Try another** or remove it.
+
+- **Setup:** add `GEMINI_API_KEY=` to `.env`, with a free key from Google AI Studio, then rebuild the config cache. Optional: `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and `GEMINI_TIMEOUT` (seconds, default 15).
+- **What is sent to Google:** only the shop name and up to two product names. The customer, their number, the order number and prices are never sent. On Google's free tier, Google may use this content to improve its products (stated in the Privacy Policy, section 4).
+- **There is no fallback writer.** "Suggest a review" is disabled, with the reason, when:
+  - there is no key;
+  - Gemini failed in the last 2 minutes (down, slower than 15 seconds, free limit used up, or an unusable answer). This applies to every shop, because they all share one free quota.
+  - the shop has asked 100 times today (its own calendar day).
+- A review already written can still be edited and sent while suggestions are disabled. The daily counts and the 2-minute pause are kept in the cache, not in a table.
 
 - **Migration `000049`** creates `review_drafts`, one row per order. The link stays the same when the text changes.
 - With a suggestion, the review text itself is in the message, followed by a link to the public page `/r/{token}` instead of the Google review link. There the customer copies the review and opens the shop's Google review link.

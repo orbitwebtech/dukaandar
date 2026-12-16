@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import VendorLayout from '@/Layouts/VendorLayout';
 import WaStatusLine, { useWhatsappStatusRefresh } from '@/Components/WhatsappStatusLine';
 import SkuTag from '@/Components/SkuTag';
@@ -32,7 +32,7 @@ const xsrfToken = () => {
     }
 };
 
-export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null, whatsapp = null, reviewDraft = null }) {
+export default function Show({ order, settings = {}, invoiceLink = '', activeCoupons = [], orderVersion = null, allowedStatuses = null, whatsapp = null, reviewDraft = null, reviewSuggestBlocked = null }) {
     const url = useStorePath();
     const can = useCan();
     const [showReviewModal, setShowReviewModal] = useState(false);
@@ -172,7 +172,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     const waReview = whatsapp?.review ?? null;
     const [waReviewSending, setWaReviewSending] = useState(false);
 
-    // ---- Review suggestion (approved 2026-12-16, built-in writer - no AI) ----
+    // ---- Review suggestion (approved 2026-12-16; written by Google Gemini, no fallback - the button is disabled when it can't) ----
     // "Suggest a review" writes a short review from what the customer bought; the shop can change it, "Try another" or
     // remove it. With a suggestion, the review itself is in the message, with its page (copy the review, then open Google)
     // instead of the Google link - a connected store sends the "review with text" template (2026-12-16, option A: "Remove"
@@ -185,6 +185,14 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
     const [reviewTextPreview, setReviewTextPreview] = useState(whatsapp?.reviewTextPreview ?? null);
     const [reviewBusy, setReviewBusy] = useState(false);
     const [reviewError, setReviewError] = useState(null);
+    // Gemini (2026-12-16): why "Suggest a review" / "Try another" are disabled - not set up, paused after a failure, the
+    // shop's daily limit. A failure here pauses it for retry_after seconds (the server keeps the same pause).
+    const [suggestBlocked, setSuggestBlocked] = useState(reviewSuggestBlocked);
+    useEffect(() => {
+        if (!suggestBlocked?.retryAfter) return undefined;
+        const timer = setTimeout(() => setSuggestBlocked(null), suggestBlocked.retryAfter * 1000);
+        return () => clearTimeout(timer);
+    }, [suggestBlocked]);
     const withSuggestion = reviewText !== null && !!reviewUrl;
     const suggestionEmpty = reviewText !== null && reviewText.trim() === '';
     // the template value is one line (Meta refuses new lines in it) - shown exactly as it is sent
@@ -219,6 +227,10 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
                 body: body ? JSON.stringify(body) : undefined,
             });
             const json = await res.json().catch(() => ({}));
+            if (!res.ok && json?.suggest_unavailable) {
+                setSuggestBlocked(json.retry_after ? { message: json.message, retryAfter: json.retry_after } : json.message);
+                return null;
+            }
             if (!res.ok) {
                 setReviewError(res.status === 403 ? 'You need permission to update customers to do this.'
                     : json?.errors?.review_text?.[0] || json?.message || 'Something went wrong. Try again.');
@@ -246,6 +258,7 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
         busy: reviewBusy,
         error: reviewError,
         openedAt: reviewDraft?.opened_at ?? null,
+        blockedReason: typeof suggestBlocked === 'string' ? suggestBlocked : suggestBlocked?.message ?? null,
         onSuggest: suggestReview,
         onRemove: () => { setReviewText(null); setReviewError(null); },
     };
@@ -850,17 +863,20 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
 const REVIEW_MAX_LENGTH = 500;
 
 /**
- * Review suggestion (2026-12-16): the review box's "Suggested review" - "Suggest a review" (built-in writer, from what the
+ * Review suggestion (2026-12-16): the review box's "Suggested review" - "Suggest a review" (Gemini, from what the
  * customer bought), then the editable text with "Try another" and "Remove". text null = no suggestion in this message.
  */
-function ReviewSuggestionBox({ text, setText, busy, error, openedAt, onSuggest, onRemove }) {
+function ReviewSuggestionBox({ text, setText, busy, error, openedAt, blockedReason, onSuggest, onRemove }) {
     return (
         <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
             <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium uppercase tracking-wider text-amber-700">Suggested review</p>
+                <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-amber-700">
+                    Suggested review <AiBadge />
+                </p>
                 {text !== null && (
                     <div className="flex gap-3 text-xs">
-                        <button type="button" onClick={onSuggest} disabled={busy} className="font-medium text-amber-700 hover:underline disabled:opacity-50">
+                        <button type="button" onClick={onSuggest} disabled={busy || !!blockedReason} title={blockedReason || undefined}
+                            className="font-medium text-amber-700 hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed">
                             {busy ? 'Writing…' : 'Try another'}
                         </button>
                         <button type="button" onClick={onRemove} disabled={busy} className="text-gray-500 hover:underline disabled:opacity-50">Remove</button>
@@ -872,9 +888,9 @@ function ReviewSuggestionBox({ text, setText, busy, error, openedAt, onSuggest, 
                     <p className="mt-1 text-xs text-gray-600">
                         Give the customer a short review, written from what they bought, to copy and post on Google. They can change it before posting.
                     </p>
-                    <button type="button" onClick={onSuggest} disabled={busy}
+                    <button type="button" onClick={onSuggest} disabled={busy || !!blockedReason}
                         className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-800 hover:bg-amber-50 transition disabled:opacity-50 disabled:cursor-not-allowed">
-                        <Sparkles className="h-4 w-4" /> {busy ? 'Writing…' : 'Suggest a review'}
+                        <Sparkles className="h-4 w-4" /> {busy ? 'Writing…' : 'Suggest a review'} <AiBadge />
                     </button>
                 </>
             ) : (
@@ -887,7 +903,13 @@ function ReviewSuggestionBox({ text, setText, busy, error, openedAt, onSuggest, 
                     </p>
                 </>
             )}
+            {blockedReason && <p className="mt-1.5 text-xs text-amber-700">{blockedReason}</p>}
             {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
         </div>
     );
+}
+
+/** 2026-12-16 (user decision): the suggestion is written by AI (Gemini) - a small label only, no "Written by AI" text. */
+function AiBadge() {
+    return <span className="rounded bg-violet-100 px-1.5 py-px text-[10px] font-semibold normal-case tracking-normal text-violet-700">AI</span>;
 }

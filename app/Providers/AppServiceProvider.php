@@ -14,8 +14,8 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        // Review suggestion (2026-12-16): the built-in writer - no AI service (user decision)
-        $this->app->bind(\App\Services\Review\ReviewWriter::class, \App\Services\Review\PhraseReviewWriter::class);
+        // Review suggestion: Google Gemini writes it (user decision 2026-12-16, replaces the built-in writer; no fallback)
+        $this->app->bind(\App\Services\Review\ReviewWriter::class, \App\Services\Review\GeminiReviewWriter::class);
     }
 
     public function boot(): void
