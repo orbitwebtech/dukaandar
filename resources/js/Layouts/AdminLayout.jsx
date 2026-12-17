@@ -30,7 +30,7 @@ export default function AdminLayout({ children, title }) {
             )}
 
             <div className="hidden lg:fixed lg:inset-y-0 lg:z-30 lg:flex lg:w-64 lg:flex-col">
-                <div className="flex grow flex-col bg-white border-r border-gray-200/80">
+                <div className="flex grow min-h-0 flex-col bg-white border-r border-gray-200/80">
                     <SidebarContent currentPath={currentPath} />
                 </div>
             </div>
@@ -108,7 +108,7 @@ function SidebarContent({ currentPath, onClose }) {
                 )}
             </div>
 
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+            <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-0.5">
                 {navigation.map((item) => {
                     const isActive = currentPath.startsWith(item.href);
                     return (
