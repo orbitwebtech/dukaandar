@@ -282,9 +282,6 @@ export default function Show({ order, settings = {}, invoiceLink = '', activeCou
             preserveScroll: true,
             onStart: () => setWaSending(true),
             onFinish: () => setWaSending(false),
-            onSuccess: (page) => {
-                if (!page.props.flash?.error && settings.google_review_link) setShowReviewModal(true);
-            },
         });
     };
 
